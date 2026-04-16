@@ -1,0 +1,86 @@
+{
+  "theme": "Light",
+  "archetype": "Archetype 4 (Swiss & High-Contrast)",
+  "vibe_and_tone": "Objective, crisp, functional, with striking Bauhaus/Swiss color pops to satisfy 'beautiful colors with good contrast'. Focuses on information clarity and authority while remaining visually stimulating.",
+  "colors": {
+    "background_primary": "#FFFFFF",
+    "background_secondary": "#F4F4F5",
+    "text_primary": "#09090B",
+    "text_secondary": "#52525B",
+    "primary_accent": "#002FA7",
+    "secondary_accent": "#FFD600",
+    "status_present": "#00C566",
+    "status_absent": "#FF3333",
+    "status_substitute": "#FFD600",
+    "border": "#E4E4E7",
+    "border_hover": "#09090B"
+  },
+  "typography": {
+    "font_family_headings": "Work Sans",
+    "font_family_body": "IBM Plex Sans",
+    "hierarchy": {
+      "h1": "text-4xl tracking-tight font-bold",
+      "h2": "text-2xl tracking-tight font-semibold",
+      "h3": "text-xl font-medium",
+      "h4": "text-lg font-medium",
+      "body": "text-base font-normal",
+      "small_labels": "text-xs tracking-[0.2em] uppercase font-bold text-zinc-500",
+      "table_data": "text-sm tabular-nums font-medium"
+    }
+  },
+  "spacing_and_layout": {
+    "general": "Generous Spacing Philosophy (p-6, p-8). Grid items must be direct children.",
+    "dashboard_grid": "MODE B: The 'Control Room' Grid. grid-cols-1 md:grid-cols-3 lg:grid-cols-4 with gap-6.",
+    "cards": "Flat solid background (bg-white), 1px sharp border (border-zinc-200). No default shadows. On hover: -translate-y-1, shadow-lg, border-zinc-950 transition-all.",
+    "header": "Solid Background (bg-white) with a hard 1px bottom border. Not glassmorphism, prioritizing crispness."
+  },
+  "components": {
+    "strategy": "Shadcn components heavily customized to match the Swiss Grid/Flat look. Avoid soft radii.",
+    "buttons": "Square or very slightly rounded (rounded-sm). Primary buttons use bg-[#002FA7] text-white hover:bg-[#002277].",
+    "tables": "Dense, crisp borders. Use IBM Plex Sans for tabular-nums. Zebra striping or subtle border-b on rows.",
+    "qr_scanner": "Large bento box occupying col-span-2 or 3, central camera feed with high-contrast target overlay.",
+    "forms": "Inputs should have sharp borders. focus:ring-2 focus:ring-[#002FA7] focus:border-transparent.",
+    "tabs": "Override Shadcn h-9, use h-auto, crisp active states."
+  },
+  "motion_and_interactions": {
+    "hover": "Explicit hover states on all interactives. Lighter hue for buttons, border darkens to black for cards.",
+    "transitions": "transition: transform 0.2s ease, border-color 0.2s ease. No 'transition: all'."
+  },
+  "icons": {
+    "library": "@phosphor-icons/react",
+    "style": "Regular or Bold weight, no duotone. Matches the crisp tech vibe."
+  },
+  "media": {
+    "image_urls": [
+      {
+        "url": "https://static.prod-images.emergentagent.com/jobs/ed1be495-131b-45d7-8899-702c59084825/images/97c4a49ab5b9d3add2affde60a4e5030e4caf3c83175d37b4811f268ee473b66.png",
+        "category": "login_background",
+        "description": "Minimalist architectural composition of a modern educational institution building. High contrast, beautiful colors. Use as the full-screen background or side-panel image for the Admin Login page."
+      },
+      {
+        "url": "https://static.prod-images.emergentagent.com/jobs/ed1be495-131b-45d7-8899-702c59084825/images/68ad0752195a3b5445ec1dc8bb6cb742fc3a696338c1acb859b192d78533b918.png",
+        "category": "abstract_swiss_art",
+        "description": "Abstract geometric composition in vibrant striking colors. Use as an accent graphic, empty state illustration, or dashboard banner background."
+      },
+      {
+        "url": "https://images.unsplash.com/photo-1760131556605-7f2e63d00385?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjAzMzV8MHwxfHNlYXJjaHwyfHx1bml2ZXJzaXR5JTIwY2FtcHVzJTIwbW9kZXJuJTIwYnVpbGRpbmd8ZW58MHx8fHwxNzc2MzM3NzQyfDA&ixlib=rb-4.1.0&q=85",
+        "category": "campus_photo",
+        "description": "View of modern university buildings. Can be used in the 'Institution Profile' or 'Dashboard Welcome' card."
+      }
+    ]
+  },
+  "accessibility": {
+    "contrast": "APCA and WCAG AA compliant. High contrast borders. Dark text on light backgrounds.",
+    "testing": "All interactive elements MUST include data-testid attribute (e.g., data-testid='qr-scan-button')."
+  },
+  "instructions_to_main_agent": [
+    "Strictly follow the color palette provided. Use the exact hex codes for Primary Accent, Success, Warning, and Danger.",
+    "Do not use generic 'Inter' font. Import and use 'Work Sans' for headings and 'IBM Plex Sans' for body and tables.",
+    "Customize Shadcn components to remove soft rounded corners. Use rounded-none or rounded-sm for a sharper, crisp UI.",
+    "Ensure the QR Code Scanner page has a highly visible, contrasting UI. If the camera feed is dark, ensure UI controls over it are light.",
+    "For the Attendance Records table, apply tabular-nums and ensure status colors (Present/Absent/Substitute) are used as vivid badges or indicators.",
+    "Do NOT use placeholder text for missing images. Rely ONLY on the URLs provided in the media section.",
+    "Build the dashboard using pure React/Tailwind/Shadcn structure, no HTML-based components for advanced interactions.",
+    "Run yarn add @phosphor-icons/react before starting to get the correct icon set."
+  ]
+}
