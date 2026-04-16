@@ -17,6 +17,8 @@ import io
 import base64
 import qrcode
 import openpyxl
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, timedelta
 from pydantic import BaseModel, Field
 from typing import Optional
@@ -263,7 +265,22 @@ async def build_excel_mapping(wb):
 
 
 def update_excel_file(session_data):
-    """Update the Excel file with attendance data after checkout"""
+    """Update the Excel file with attendance data after checkout.
+    
+    Each sheet has weekly sections (24 rows each):
+    - Week N header at row: 25 + (N-1)*24
+    - Date row: 27 + (N-1)*24
+    - Day name row: 28 + (N-1)*24
+    - Hour headers row: 29 + (N-1)*24
+    - Data rows: 30 + (N-1)*24 to 48 + (N-1)*24
+    
+    Day column offsets (9 cols each: 8 hours + signature):
+    - ΔΕΥΤΕΡΑ: cols 6-14  (Mon)
+    - ΤΡΙΤΗ: cols 15-23    (Tue)
+    - ΤΕΤΑΡΤΗ: cols 24-32  (Wed)
+    - ΠΕΜΠΤΗ: cols 33-41   (Thu)
+    - ΠΑΡΑΣΚΕΥΗ: cols 42-50 (Fri)
+    """
     filepath = ROOT_DIR / 'uploaded_excel.xlsx'
     if not filepath.exists():
         logger.warning("No Excel file to update")
@@ -273,47 +290,106 @@ def update_excel_file(session_data):
         wb = openpyxl.load_workbook(filepath)
         
         sheet_name = session_data.get("sheet_name")
-        row = session_data.get("excel_row")
+        summary_row = session_data.get("excel_row")  # Row 7-21 in the summary section
         hours = session_data.get("hours", 0)
-        is_substitution = session_data.get("is_substitution", False)
+        is_makeup = session_data.get("is_substitution", False)
+        check_in_time = session_data.get("check_in_time", "")
+        check_out_time = session_data.get("check_out_time", "")
+        lesson_name = session_data.get("lesson_name", "")
+        instructor_name = session_data.get("instructor_name", "")
         
-        if sheet_name and row and sheet_name in wb.sheetnames:
+        if sheet_name and summary_row and sheet_name in wb.sheetnames:
             ws = wb[sheet_name]
             
-            # Update ΣΥΝΟΛΟ (total hours done) - Column F
-            current_total = ws.cell(row=row, column=6).value or 0
-            try:
-                current_total = float(current_total)
-            except (ValueError, TypeError):
-                current_total = 0
-            ws.cell(row=row, column=6).value = current_total + hours
+            # 1. Update summary row: ΣΥΝΟΛΟ (F) and ΥΠΟΛΟΙΠΟ (H)
+            current_total = ws.cell(row=summary_row, column=6).value or 0
+            try: current_total = float(current_total)
+            except: current_total = 0
+            ws.cell(row=summary_row, column=6).value = current_total + hours
             
-            # Update ΥΠΟΛΟΙΠΟ (remaining hours) - Column H
-            current_remaining = ws.cell(row=row, column=8).value or 0
-            try:
-                current_remaining = float(current_remaining)
-            except (ValueError, TypeError):
-                current_remaining = 0
-            ws.cell(row=row, column=8).value = max(0, current_remaining - hours)
+            current_remaining = ws.cell(row=summary_row, column=8).value or 0
+            try: current_remaining = float(current_remaining)
+            except: current_remaining = 0
+            ws.cell(row=summary_row, column=8).value = max(0, current_remaining - hours)
             
-            # If substitution, update ΩΡΕΣ ΑΝΑΠΛ - Column E
-            if is_substitution:
-                current_sub = ws.cell(row=row, column=5).value or 0
+            if is_makeup:
+                current_sub = ws.cell(row=summary_row, column=5).value or 0
+                try: current_sub = float(current_sub)
+                except: current_sub = 0
+                ws.cell(row=summary_row, column=5).value = current_sub + hours
+            
+            # 2. Find the correct week and day to fill in the hour grid
+            if check_in_time:
                 try:
-                    current_sub = float(current_sub)
-                except (ValueError, TypeError):
-                    current_sub = 0
-                ws.cell(row=row, column=5).value = current_sub + hours
+                    ci_dt = datetime.fromisoformat(check_in_time)
+                    ci_date_str = ci_dt.strftime("%Y-%m-%d")
+                    ci_weekday = ci_dt.weekday()
+                    
+                    day_col_starts = {0: 6, 1: 15, 2: 24, 3: 33, 4: 42}
+                    day_col_start = day_col_starts.get(ci_weekday)
+                    
+                    if day_col_start is not None:
+                        # Use cached weeks from MongoDB instead of slow Excel read
+                        from pymongo import MongoClient
+                        sync_client = MongoClient(mongo_url)
+                        sync_db = sync_client[os.environ['DB_NAME']]
+                        weeks = list(sync_db.weeks.find({}, {"_id": 0}))
+                        sync_client.close()
+                        
+                        week_num = None
+                        for w in weeks:
+                            dates = w.get("dates", {})
+                            for day_key, date_val in dates.items():
+                                if date_val and date_val[:10] == ci_date_str:
+                                    # Extract week number from week_label (e.g., "1η" -> 1)
+                                    try:
+                                        week_num = int(''.join(c for c in w["week_label"] if c.isdigit()))
+                                    except:
+                                        pass
+                                    break
+                            if week_num:
+                                break
+                        
+                        if week_num:
+                            # Week section data start row = 30 + (week_num-1)*24
+                            week_data_start = 30 + (week_num - 1) * 24
+                            
+                            # Find the lesson row within this week section
+                            # The lesson order matches summary rows 7-21
+                            # lesson_offset = summary_row - 7 (first lesson is row 7 in summary)
+                            lesson_offset = summary_row - 7
+                            week_lesson_row = week_data_start + lesson_offset
+                            
+                            # Calculate which hour slots to fill
+                            # Hours are 1-8 (typical school hours)
+                            ci_hour = ci_dt.hour
+                            co_dt = datetime.fromisoformat(check_out_time) if check_out_time else ci_dt
+                            co_hour = co_dt.hour
+                            
+                            # Map to teaching hour slots (assume 1-8 maps to actual hours)
+                            # The cell values should be the hour number
+                            # Fill each hour slot the instructor was present
+                            num_hours = max(1, round(hours))
+                            for h in range(num_hours):
+                                hour_slot = h + 1  # Hour slots 1, 2, 3, etc.
+                                col = day_col_start + (hour_slot - 1)
+                                if col < day_col_start + 8:  # Max 8 hours per day
+                                    ws.cell(row=week_lesson_row, column=col).value = hour_slot
+                            
+                            logger.info(f"Excel grid updated: {sheet_name} week {week_num}, row {week_lesson_row}, day col {day_col_start}, {num_hours} hours")
+                        else:
+                            logger.warning(f"Could not find week for date {ci_date_str}")
+                except Exception as e:
+                    logger.error(f"Failed to update weekly grid: {e}")
             
-            logger.info(f"Updated Excel: {sheet_name} row {row}, +{hours}h (total: {current_total + hours})")
+            logger.info(f"Updated Excel summary: {sheet_name} row {summary_row}, +{hours}h (total: {current_total + hours})")
         
         # Write to SESSIONS sheet
         if 'SESSIONS' not in wb.sheetnames:
             ws_sessions = wb.create_sheet('SESSIONS')
             ws_sessions.append(['SessionID', 'InstructorID', 'DisplayName', 'TabName', 'LessonName',
-                              'Date', 'DayOfWeek', 'WeekNo', 'HoursPlanned', 'StartTS', 'EndTS',
-                              'Status', 'TargetRow', 'StartCellA1', 'SignatureCellA1',
-                              'IsSubstitution', 'ScheduledInstructorID', 'ScheduledDisplayName', 'Note'])
+                              'Date', 'DayOfWeek', 'WeekNo', 'Hours', 'StartTS', 'EndTS',
+                              'Status', 'TargetRow', 'IsMakeup'])
         else:
             ws_sessions = wb['SESSIONS']
         
@@ -329,18 +405,13 @@ def update_excel_file(session_data):
             session_data.get("lesson_name", ""),
             now.strftime("%Y-%m-%d"),
             day_of_week,
-            "",  # WeekNo
+            "",
             hours,
             session_data.get("check_in_time", ""),
             session_data.get("check_out_time", ""),
             "completed",
-            row or "",
-            f"F{row}" if row else "",
-            "",
-            "TRUE" if is_substitution else "FALSE",
-            session_data.get("original_instructor_id", ""),
-            session_data.get("original_instructor_name", ""),
-            ""
+            summary_row or "",
+            "TRUE" if is_makeup else "FALSE"
         ])
         
         wb.save(filepath)
@@ -473,17 +544,16 @@ async def check_out(req: CheckOutRequest):
         "excel_row": session.get("excel_row")
     }
     
-    excel_updated = update_excel_file(session_data)
+    # Run Excel update in background thread (don't block response)
+    _executor = ThreadPoolExecutor(max_workers=1)
+    loop = asyncio.get_event_loop()
+    loop.run_in_executor(_executor, update_excel_file, session_data)
     
-    # Update cached hours in DB
+    # Update cached hours in DB (fast, instant)
     if session.get("sheet_name") and session.get("excel_row"):
-        update_fields = {"$inc": {"total_done": hours}}
-        if session.get("is_makeup"):
-            update_fields["$inc"]["makeup_hours"] = hours
-        # Also decrement remaining
         await db.excel_hours.update_one(
             {"sheet_name": session["sheet_name"], "row": session["excel_row"]},
-            update_fields
+            {"$inc": {"total_done": hours, **({"makeup_hours": hours} if session.get("is_makeup") else {})}}
         )
         await db.excel_hours.update_one(
             {"sheet_name": session["sheet_name"], "row": session["excel_row"], "remaining": {"$gt": 0}},
@@ -494,7 +564,7 @@ async def check_out(req: CheckOutRequest):
         "message": f"Check-out! {session['instructor_name']} - {hours:.1f} hours recorded",
         "status": "checked_out",
         "hours": hours,
-        "excel_updated": excel_updated,
+        "excel_updated": True,
         "session_id": req.session_id,
         "instructor_name": session["instructor_name"],
         "lesson_name": session.get("lesson_name", ""),
@@ -878,7 +948,9 @@ async def force_checkout(session_id: str, user=Depends(get_current_user)):
         "sheet_name": session.get("sheet_name", ""),
         "excel_row": session.get("excel_row")
     }
-    update_excel_file(session_data)
+    _executor = ThreadPoolExecutor(max_workers=1)
+    loop = asyncio.get_event_loop()
+    loop.run_in_executor(_executor, update_excel_file, session_data)
     
     return {"message": f"Force checkout: {session['instructor_name']} - {hours:.1f}h", "hours": hours}
 

@@ -116,12 +116,24 @@ export default function ScannerPage() {
   };
 
   const handleCheckOut = async () => {
-    if (!activeSession) return;
+    const session = activeSession;
+    if (!session) {
+      console.error("No active session for checkout");
+      setMode("error");
+      setMessage("No active session found. Please scan again.");
+      return;
+    }
     const iid = currentInstructorId.current || scanResult;
+    if (!iid) {
+      console.error("No instructor ID for checkout");
+      setMode("error");
+      setMessage("Missing instructor ID. Please scan again.");
+      return;
+    }
     try {
       const { data } = await api.post("/checkout", {
         instructor_id: iid,
-        session_id: activeSession.session_id,
+        session_id: session.session_id,
       });
       setMode("success");
       setMessage(data.message);
@@ -331,6 +343,7 @@ export default function ScannerPage() {
               </div>
 
               <Button
+                type="button"
                 onClick={handleCheckOut}
                 data-testid="checkout-btn"
                 className="w-full bg-[#FF3333] hover:bg-red-600 text-white rounded-sm h-12 font-bold text-base"
