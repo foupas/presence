@@ -1,13 +1,13 @@
 import { Outlet, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
-import { House, Users, QrCode, CalendarCheck, FileArrowUp, SignOut, Broadcast, CalendarBlank } from "@phosphor-icons/react";
+import { House, Users, QrCode, CalendarCheck, FileArrowUp, SignOut, Broadcast, CalendarBlank, ChartBar } from "@phosphor-icons/react";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: House, end: true },
   { to: "/instructors", label: "Instructors", icon: Users },
   { to: "/schedule", label: "Schedule", icon: CalendarBlank },
   { to: "/attendance", label: "Sessions", icon: CalendarCheck },
-  { to: "/import", label: "Import", icon: FileArrowUp },
+  { to: "/summary", label: "Summary", icon: ChartBar },
   { to: "/live", label: "Live", icon: Broadcast, external: true },
 ];
 

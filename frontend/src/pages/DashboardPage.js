@@ -121,13 +121,13 @@ export default function DashboardPage() {
                     key={s.session_id}
                     data-testid={`active-session-${s.instructor_id}`}
                     className={`flex items-center justify-between py-3 px-4 rounded-sm border ${
-                      s.is_substitution ? "border-[#FFD600] bg-yellow-50" : "border-[#00C566] bg-green-50"
+                      s.is_makeup ? "border-[#FFD600] bg-yellow-50" : "border-[#00C566] bg-green-50"
                     }`}
                   >
                     <div className="flex items-center gap-3">
                       <div
                         className={`w-8 h-8 rounded-sm flex items-center justify-center text-xs font-bold ${
-                          s.is_substitution ? "bg-[#FFD600] text-[#09090B]" : "bg-[#00C566] text-white"
+                          s.is_makeup ? "bg-[#FFD600] text-[#09090B]" : "bg-[#00C566] text-white"
                         }`}
                       >
                         {s.instructor_name?.[0]}
@@ -226,12 +226,12 @@ export default function DashboardPage() {
                     <div className="flex items-center gap-2 mt-1">
                       <span
                         className={`inline-block px-1.5 py-0.5 text-[10px] font-bold rounded-sm ${
-                          s.is_substitution
+                          s.is_makeup
                             ? "bg-yellow-100 text-yellow-800"
                             : "bg-green-100 text-green-800"
                         }`}
                       >
-                        {s.is_substitution ? "SUB" : "OK"}
+                        {s.is_makeup ? "MKP" : "OK"}
                       </span>
                       <span className="text-xs text-zinc-400 tabular-nums">{s.date}</span>
                     </div>

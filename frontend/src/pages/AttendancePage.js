@@ -36,8 +36,8 @@ export default function AttendancePage() {
   const filtered = sessions.filter((s) => {
     if (dateFilter && s.date !== dateFilter) return false;
     if (tabFilter !== "all" && s.tab_name !== tabFilter) return false;
-    if (typeFilter === "regular" && s.is_substitution) return false;
-    if (typeFilter === "substitution" && !s.is_substitution) return false;
+    if (typeFilter === "regular" && s.is_makeup) return false;
+    if (typeFilter === "substitution" && !s.is_makeup) return false;
     if (statusFilter !== "all" && s.status !== statusFilter) return false;
     if (searchFilter) {
       const q = searchFilter.toLowerCase();
@@ -110,7 +110,7 @@ export default function AttendancePage() {
               <SelectContent>
                 <SelectItem value="all">All Types</SelectItem>
                 <SelectItem value="regular">Regular</SelectItem>
-                <SelectItem value="substitution">Substitution</SelectItem>
+                <SelectItem value="substitution">Makeup</SelectItem>
               </SelectContent>
             </Select>
             <Select value={statusFilter} onValueChange={setStatusFilter}>
@@ -182,12 +182,12 @@ export default function AttendancePage() {
                       <td className="py-3 px-4">
                         <span
                           className={`inline-block px-2 py-0.5 text-xs font-bold rounded-sm ${
-                            session.is_substitution
+                            session.is_makeup
                               ? "bg-yellow-100 text-yellow-800"
                               : "bg-blue-100 text-blue-800"
                           }`}
                         >
-                          {session.is_substitution ? "SUB" : "REG"}
+                          {session.is_makeup ? "MKP" : "REG"}
                         </span>
                       </td>
                       <td className="py-3 px-4 tabular-nums text-xs text-zinc-600">

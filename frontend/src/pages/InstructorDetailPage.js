@@ -190,9 +190,9 @@ export default function InstructorDetailPage() {
                       <td className="py-3 px-4">
                         <span className={`inline-block px-2 py-0.5 text-xs font-bold rounded-sm ${
                           s.status === "active" ? "bg-green-100 text-green-800" :
-                          s.is_substitution ? "bg-yellow-100 text-yellow-800" : "bg-blue-100 text-blue-800"
+                          s.is_makeup ? "bg-yellow-100 text-yellow-800" : "bg-blue-100 text-blue-800"
                         }`}>
-                          {s.status === "active" ? "ACTIVE" : s.is_substitution ? "SUB" : "REG"}
+                          {s.status === "active" ? "ACTIVE" : s.is_makeup ? "MKP" : "REG"}
                         </span>
                       </td>
                       <td className="py-3 px-4 text-zinc-500 tabular-nums text-xs">

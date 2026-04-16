@@ -83,6 +83,7 @@ class LoginRequest(BaseModel):
 class CheckInRequest(BaseModel):
     instructor_id: str
     lesson_uid: str
+    is_makeup: bool = False  # True = αναπλήρωση (make-up for missed lesson)
 
 class CheckOutRequest(BaseModel):
     instructor_id: str
@@ -90,10 +91,6 @@ class CheckOutRequest(BaseModel):
 
 class ScanRequest(BaseModel):
     instructor_id: str
-
-class SubstitutionCheckInRequest(BaseModel):
-    substitute_instructor_id: str
-    original_lesson_uid: str
 
 # --- Auth ---
 @api_router.post("/auth/login")
@@ -374,20 +371,18 @@ async def smart_scan(req: ScanRequest):
             "active_session": active_session
         }
     else:
-        # Return lessons for checkin
+        # Return instructor's own lessons for checkin (regular or makeup)
         lessons = await db.lessons.find({"scheduled_instructor_id": req.instructor_id}, {"_id": 0}).to_list(100)
-        all_lessons = await db.lessons.find({}, {"_id": 0}).to_list(500)
         return {
             "action": "checkin",
             "instructor": instructor,
-            "my_lessons": lessons,
-            "all_lessons": all_lessons
+            "my_lessons": lessons
         }
 
 
 @api_router.post("/checkin")
 async def check_in(req: CheckInRequest):
-    """Start a session for an instructor"""
+    """Start a session for an instructor (regular or αναπλήρωση/makeup)"""
     instructor = await db.instructors.find_one({"instructor_id": req.instructor_id}, {"_id": 0})
     if not instructor:
         raise HTTPException(status_code=404, detail="Instructor not found")
@@ -406,7 +401,6 @@ async def check_in(req: CheckInRequest):
     
     now = datetime.now(timezone.utc)
     session_id = str(uuid.uuid4())
-    is_sub = lesson.get("scheduled_instructor_id", "") != req.instructor_id
     
     session_doc = {
         "session_id": session_id,
@@ -420,9 +414,7 @@ async def check_in(req: CheckInRequest):
         "hours": 0,
         "status": "active",
         "date": now.strftime("%Y-%m-%d"),
-        "is_substitution": is_sub,
-        "original_instructor_id": lesson.get("scheduled_instructor_id", "") if is_sub else "",
-        "original_instructor_name": lesson.get("scheduled_display_name", "") if is_sub else "",
+        "is_makeup": req.is_makeup,  # αναπλήρωση = make-up for missed lesson
         "sheet_name": mapping.get("sheet_name") if mapping else "",
         "excel_row": mapping.get("row") if mapping else None
     }
@@ -430,57 +422,9 @@ async def check_in(req: CheckInRequest):
     await db.sessions.insert_one(session_doc)
     session_doc.pop("_id", None)
     
+    label = "Makeup (Αναπλήρωση)" if req.is_makeup else "Regular"
     return {
-        "message": f"Check-in successful! {instructor['display_name']} - {lesson['lesson_name']}",
-        "status": "checked_in",
-        "session": session_doc
-    }
-
-
-@api_router.post("/checkin/substitute")
-async def check_in_substitute(req: SubstitutionCheckInRequest):
-    """Start a substitution session"""
-    instructor = await db.instructors.find_one({"instructor_id": req.substitute_instructor_id}, {"_id": 0})
-    if not instructor:
-        raise HTTPException(status_code=404, detail="Instructor not found")
-    
-    lesson = await db.lessons.find_one({"lesson_uid": req.original_lesson_uid}, {"_id": 0})
-    if not lesson:
-        raise HTTPException(status_code=404, detail="Lesson not found")
-    
-    active = await db.sessions.find_one({"instructor_id": req.substitute_instructor_id, "status": "active"})
-    if active:
-        raise HTTPException(status_code=400, detail="Already checked in. Please check out first.")
-    
-    mapping = await db.excel_mapping.find_one({"lesson_uid": req.original_lesson_uid}, {"_id": 0})
-    
-    now = datetime.now(timezone.utc)
-    session_id = str(uuid.uuid4())
-    
-    session_doc = {
-        "session_id": session_id,
-        "instructor_id": req.substitute_instructor_id,
-        "instructor_name": instructor["display_name"],
-        "lesson_uid": req.original_lesson_uid,
-        "tab_name": lesson.get("tab_name", ""),
-        "lesson_name": lesson.get("lesson_name", ""),
-        "check_in_time": now.isoformat(),
-        "check_out_time": None,
-        "hours": 0,
-        "status": "active",
-        "date": now.strftime("%Y-%m-%d"),
-        "is_substitution": True,
-        "original_instructor_id": lesson.get("scheduled_instructor_id", ""),
-        "original_instructor_name": lesson.get("scheduled_display_name", ""),
-        "sheet_name": mapping.get("sheet_name") if mapping else "",
-        "excel_row": mapping.get("row") if mapping else None
-    }
-    
-    await db.sessions.insert_one(session_doc)
-    session_doc.pop("_id", None)
-    
-    return {
-        "message": f"Substitution check-in! {instructor['display_name']} substituting for {lesson.get('scheduled_display_name', '')}",
+        "message": f"Check-in! {instructor['display_name']} - {lesson['lesson_name']} [{label}]",
         "status": "checked_in",
         "session": session_doc
     }
@@ -520,9 +464,9 @@ async def check_out(req: CheckOutRequest):
         "check_in_time": session["check_in_time"],
         "check_out_time": now.isoformat(),
         "hours": hours,
-        "is_substitution": session.get("is_substitution", False),
-        "original_instructor_id": session.get("original_instructor_id", ""),
-        "original_instructor_name": session.get("original_instructor_name", ""),
+        "is_substitution": session.get("is_makeup", False),  # αναπλήρωση updates ΩΡΕΣ ΑΝΑΠΛ column
+        "original_instructor_id": "",
+        "original_instructor_name": "",
         "sheet_name": session.get("sheet_name", ""),
         "excel_row": session.get("excel_row")
     }
@@ -537,7 +481,7 @@ async def check_out(req: CheckOutRequest):
         "session_id": req.session_id,
         "instructor_name": session["instructor_name"],
         "lesson_name": session.get("lesson_name", ""),
-        "is_substitution": session.get("is_substitution", False),
+        "is_makeup": session.get("is_makeup", False),
         "check_in_time": session["check_in_time"],
         "check_out_time": now.isoformat()
     }
@@ -724,7 +668,7 @@ async def get_stats():
     active_now = await db.sessions.count_documents({"status": "active"})
     today_sessions = await db.sessions.count_documents({"date": today})
     total_completed = await db.sessions.count_documents({"status": "completed"})
-    total_substitutions = await db.sessions.count_documents({"is_substitution": True})
+    total_substitutions = await db.sessions.count_documents({"is_makeup": True})
     
     # Calculate total hours
     pipeline = [{"$match": {"status": "completed"}}, {"$group": {"_id": None, "total": {"$sum": "$hours"}}}]
@@ -740,6 +684,187 @@ async def get_stats():
         "total_substitutions": total_substitutions,
         "total_hours": total_hours
     }
+
+# --- Per-Week Summary ---
+@api_router.get("/summary/weekly")
+async def get_weekly_summary(week_label: Optional[str] = None):
+    """Get per-instructor hours summary for a given week"""
+    weeks = await db.weeks.find({}, {"_id": 0}).to_list(20)
+    now = datetime.now(timezone.utc)
+    today_str = now.strftime("%Y-%m-%d")
+    
+    # Find the target week
+    target_week = None
+    if week_label:
+        target_week = next((w for w in weeks if w["week_label"] == week_label), None)
+    if not target_week:
+        for w in weeks:
+            dates = w.get("dates", {})
+            dvals = [d[:10] for d in dates.values() if d]
+            if dvals and min(dvals) <= today_str <= max(dvals):
+                target_week = w
+                break
+    if not target_week:
+        # Find closest upcoming or most recent week
+        for w in weeks:
+            dates = w.get("dates", {})
+            dvals = [d[:10] for d in dates.values() if d]
+            if dvals and min(dvals) >= today_str:
+                target_week = w
+                break
+        if not target_week:
+            # Use most recent past week
+            for w in reversed(weeks):
+                dates = w.get("dates", {})
+                dvals = [d[:10] for d in dates.values() if d]
+                if dvals and max(dvals) <= today_str:
+                    target_week = w
+                    break
+    if not target_week and weeks:
+        target_week = weeks[0]
+    
+    if not target_week:
+        return {"week": None, "all_weeks": weeks, "instructors": [], "totals": {}}
+    
+    # Get date range for the week
+    dates = target_week.get("dates", {})
+    date_values = sorted([d[:10] for d in dates.values() if d])
+    
+    if not date_values:
+        return {"week": target_week, "all_weeks": weeks, "instructors": [], "totals": {}}
+    
+    week_start = date_values[0]
+    week_end = date_values[-1]
+    
+    # Get all completed sessions in this date range
+    sessions = await db.sessions.find({
+        "status": "completed",
+        "date": {"$gte": week_start, "$lte": week_end}
+    }, {"_id": 0}).to_list(5000)
+    
+    # Aggregate per instructor
+    instructor_map = {}
+    for s in sessions:
+        iid = s["instructor_id"]
+        if iid not in instructor_map:
+            instructor_map[iid] = {
+                "instructor_id": iid,
+                "instructor_name": s.get("instructor_name", ""),
+                "total_hours": 0,
+                "regular_hours": 0,
+                "makeup_hours": 0,
+                "session_count": 0,
+                "lessons": {}
+            }
+        entry = instructor_map[iid]
+        hrs = s.get("hours", 0)
+        entry["total_hours"] = round(entry["total_hours"] + hrs, 2)
+        entry["session_count"] += 1
+        if s.get("is_makeup"):
+            entry["makeup_hours"] = round(entry["makeup_hours"] + hrs, 2)
+        else:
+            entry["regular_hours"] = round(entry["regular_hours"] + hrs, 2)
+        
+        lname = s.get("lesson_name", "Unknown")
+        if lname not in entry["lessons"]:
+            entry["lessons"][lname] = {"hours": 0, "sessions": 0, "tab": s.get("tab_name", "")}
+        entry["lessons"][lname]["hours"] = round(entry["lessons"][lname]["hours"] + hrs, 2)
+        entry["lessons"][lname]["sessions"] += 1
+    
+    # Convert lessons dict to list
+    instructors = sorted(instructor_map.values(), key=lambda x: x["total_hours"], reverse=True)
+    for i in instructors:
+        i["lessons"] = [{"name": k, **v} for k, v in i["lessons"].items()]
+    
+    total_hours = round(sum(i["total_hours"] for i in instructors), 2)
+    total_sessions = sum(i["session_count"] for i in instructors)
+    total_makeup = round(sum(i["makeup_hours"] for i in instructors), 2)
+    
+    return {
+        "week": target_week,
+        "all_weeks": weeks,
+        "week_range": f"{week_start} - {week_end}",
+        "instructors": instructors,
+        "totals": {
+            "total_hours": total_hours,
+            "total_sessions": total_sessions,
+            "total_makeup_hours": total_makeup,
+            "unique_instructors": len(instructors)
+        }
+    }
+
+
+# --- Notifications ---
+@api_router.get("/notifications")
+async def get_notifications():
+    """Get admin notifications (long sessions, alerts)"""
+    notifications = []
+    now = datetime.now(timezone.utc)
+    
+    # Check for sessions active > 6 hours
+    active_sessions = await db.sessions.find({"status": "active"}, {"_id": 0}).to_list(500)
+    for s in active_sessions:
+        check_in = datetime.fromisoformat(s["check_in_time"])
+        elapsed_hours = (now - check_in).total_seconds() / 3600
+        if elapsed_hours > 6:
+            notifications.append({
+                "type": "warning",
+                "title": f"{s['instructor_name']} - No checkout!",
+                "message": f"Checked in {elapsed_hours:.1f} hours ago for {s['lesson_name']}. Forgot to check out?",
+                "instructor_id": s["instructor_id"],
+                "session_id": s["session_id"],
+                "created_at": now.isoformat(),
+                "elapsed_hours": round(elapsed_hours, 1)
+            })
+        elif elapsed_hours > 3:
+            notifications.append({
+                "type": "info",
+                "title": f"{s['instructor_name']} - Long session",
+                "message": f"Active for {elapsed_hours:.1f} hours on {s['lesson_name']}",
+                "instructor_id": s["instructor_id"],
+                "session_id": s["session_id"],
+                "created_at": now.isoformat(),
+                "elapsed_hours": round(elapsed_hours, 1)
+            })
+    
+    # Sort: warnings first
+    notifications.sort(key=lambda x: (0 if x["type"] == "warning" else 1, -x.get("elapsed_hours", 0)))
+    return notifications
+
+
+@api_router.post("/notifications/force-checkout")
+async def force_checkout(session_id: str, user=Depends(get_current_user)):
+    """Admin force-checkout for forgotten sessions"""
+    session = await db.sessions.find_one({"session_id": session_id, "status": "active"})
+    if not session:
+        raise HTTPException(status_code=404, detail="Session not found")
+    
+    now = datetime.now(timezone.utc)
+    check_in_time = datetime.fromisoformat(session["check_in_time"])
+    hours = round((now - check_in_time).total_seconds() / 3600, 2)
+    
+    await db.sessions.update_one(
+        {"session_id": session_id},
+        {"$set": {"check_out_time": now.isoformat(), "hours": hours, "status": "completed", "forced_checkout": True}}
+    )
+    
+    session_data = {
+        "session_id": session_id,
+        "instructor_id": session["instructor_id"],
+        "instructor_name": session["instructor_name"],
+        "tab_name": session.get("tab_name", ""),
+        "lesson_name": session.get("lesson_name", ""),
+        "check_in_time": session["check_in_time"],
+        "check_out_time": now.isoformat(),
+        "hours": hours,
+        "is_substitution": session.get("is_makeup", False),
+        "sheet_name": session.get("sheet_name", ""),
+        "excel_row": session.get("excel_row")
+    }
+    update_excel_file(session_data)
+    
+    return {"message": f"Force checkout: {session['instructor_name']} - {hours:.1f}h", "hours": hours}
+
 
 # --- Weeks ---
 @api_router.get("/weeks")

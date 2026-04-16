@@ -81,7 +81,7 @@ export default function LiveDashboardPage() {
                 key={session.session_id}
                 data-testid={`live-session-${session.instructor_id}`}
                 className={`rounded-sm border-2 transition-all duration-200 ${
-                  session.is_substitution
+                  session.is_makeup
                     ? "bg-zinc-900 border-[#FFD600]"
                     : "bg-zinc-900 border-[#00C566]"
                 }`}
@@ -91,7 +91,7 @@ export default function LiveDashboardPage() {
                     <div className="flex items-center gap-3">
                       <div
                         className={`w-10 h-10 rounded-sm flex items-center justify-center font-bold text-sm ${
-                          session.is_substitution
+                          session.is_makeup
                             ? "bg-[#FFD600] text-[#09090B]"
                             : "bg-[#00C566] text-white"
                         }`}
@@ -103,7 +103,7 @@ export default function LiveDashboardPage() {
                         <p className="text-xs text-zinc-500 tabular-nums">{session.instructor_id}</p>
                       </div>
                     </div>
-                    {session.is_substitution ? (
+                    {session.is_makeup ? (
                       <ArrowsClockwise size={18} weight="bold" className="text-[#FFD600]" />
                     ) : (
                       <SignIn size={18} weight="bold" className="text-[#00C566]" />
@@ -113,9 +113,9 @@ export default function LiveDashboardPage() {
                   <div className="space-y-2 mb-3">
                     <p className="text-sm text-zinc-300 truncate">{session.lesson_name}</p>
                     <p className="text-xs text-zinc-600">{session.tab_name}</p>
-                    {session.is_substitution && (
+                    {session.is_makeup && (
                       <div className="inline-block px-2 py-0.5 bg-yellow-900/30 text-[#FFD600] text-xs font-bold rounded-sm">
-                        Substituting: {session.original_instructor_name}
+                        MAKEUP SESSION
                       </div>
                     )}
                   </div>

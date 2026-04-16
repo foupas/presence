@@ -9,10 +9,9 @@ export default function ScannerPage() {
   const [mode, setMode] = useState("idle"); // idle, scanning, checkin_select, checkout_confirm, success, error
   const [instructor, setInstructor] = useState(null);
   const [myLessons, setMyLessons] = useState([]);
-  const [allLessons, setAllLessons] = useState([]);
   const [activeSession, setActiveSession] = useState(null);
   const [selectedLesson, setSelectedLesson] = useState("");
-  const [isSubstitution, setIsSubstitution] = useState(false);
+  const [isMakeup, setIsMakeup] = useState(false);
   const [message, setMessage] = useState("");
   const [resultData, setResultData] = useState(null);
   const [scanResult, setScanResult] = useState("");
@@ -41,7 +40,6 @@ export default function ScannerPage() {
         setMode("checkout_confirm");
       } else {
         setMyLessons(data.my_lessons || []);
-        setAllLessons(data.all_lessons || []);
         setMode("checkin_select");
       }
     } catch (err) {
@@ -82,10 +80,9 @@ export default function ScannerPage() {
   const resetState = () => {
     setInstructor(null);
     setMyLessons([]);
-    setAllLessons([]);
     setActiveSession(null);
     setSelectedLesson("");
-    setIsSubstitution(false);
+    setIsMakeup(false);
     setMessage("");
     setResultData(null);
     setScanResult("");
@@ -100,20 +97,11 @@ export default function ScannerPage() {
   const handleCheckIn = async () => {
     if (!selectedLesson) return;
     try {
-      let data;
-      if (isSubstitution) {
-        const res = await api.post("/checkin/substitute", {
-          substitute_instructor_id: scanResult,
-          original_lesson_uid: selectedLesson,
-        });
-        data = res.data;
-      } else {
-        const res = await api.post("/checkin", {
-          instructor_id: scanResult,
-          lesson_uid: selectedLesson,
-        });
-        data = res.data;
-      }
+      const { data } = await api.post("/checkin", {
+        instructor_id: scanResult,
+        lesson_uid: selectedLesson,
+        is_makeup: isMakeup,
+      });
       setMode("success");
       setMessage(data.message);
       setResultData({ type: "checkin", ...data.session });
@@ -233,41 +221,39 @@ export default function ScannerPage() {
               {/* Mode toggle */}
               <div className="flex gap-2">
                 <Button
-                  variant={!isSubstitution ? "default" : "outline"}
-                  onClick={() => { setIsSubstitution(false); setSelectedLesson(""); }}
+                  variant={!isMakeup ? "default" : "outline"}
+                  onClick={() => { setIsMakeup(false); setSelectedLesson(""); }}
                   data-testid="regular-mode-btn"
-                  className={`rounded-sm text-sm flex-1 ${!isSubstitution ? "bg-[#002FA7] text-white" : ""}`}
+                  className={`rounded-sm text-sm flex-1 ${!isMakeup ? "bg-[#002FA7] text-white" : ""}`}
                 >
                   <SignIn size={16} weight="bold" className="mr-1" />
-                  My Lesson
+                  Regular
                 </Button>
                 <Button
-                  variant={isSubstitution ? "default" : "outline"}
-                  onClick={() => { setIsSubstitution(true); setSelectedLesson(""); }}
-                  data-testid="substitution-mode-btn"
-                  className={`rounded-sm text-sm flex-1 ${isSubstitution ? "bg-[#FFD600] text-[#09090B] hover:bg-yellow-500" : ""}`}
+                  variant={isMakeup ? "default" : "outline"}
+                  onClick={() => { setIsMakeup(true); setSelectedLesson(""); }}
+                  data-testid="makeup-mode-btn"
+                  className={`rounded-sm text-sm flex-1 ${isMakeup ? "bg-[#FFD600] text-[#09090B] hover:bg-yellow-500" : ""}`}
                 >
                   <ArrowsClockwise size={16} weight="bold" className="mr-1" />
-                  Substitution
+                  Makeup
                 </Button>
               </div>
 
-              {/* Lesson selector */}
+              {/* Lesson selector - always shows instructor's OWN lessons */}
               <div>
                 <p className="text-xs tracking-[0.15em] uppercase font-bold text-zinc-500 mb-2">
-                  {isSubstitution ? "Select lesson to substitute" : "Select your lesson"}
+                  {isMakeup ? "Select your lesson to make up" : "Select your lesson"}
                 </p>
                 <Select value={selectedLesson} onValueChange={setSelectedLesson}>
                   <SelectTrigger data-testid="lesson-select" className="rounded-sm border-zinc-300 h-11">
                     <SelectValue placeholder="Choose a lesson..." />
                   </SelectTrigger>
                   <SelectContent>
-                    {(isSubstitution ? allLessons : myLessons).map((lesson) => (
+                    {myLessons.map((lesson) => (
                       <SelectItem key={lesson.lesson_uid} value={lesson.lesson_uid}>
                         <span className="font-medium">{lesson.lesson_name}</span>
-                        <span className="text-zinc-400 ml-2">
-                          ({lesson.tab_name}{isSubstitution ? ` - ${lesson.scheduled_display_name}` : ""})
-                        </span>
+                        <span className="text-zinc-400 ml-2">({lesson.tab_name})</span>
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -279,13 +265,13 @@ export default function ScannerPage() {
                 disabled={!selectedLesson}
                 data-testid="checkin-btn"
                 className={`w-full rounded-sm h-12 font-bold text-base ${
-                  isSubstitution
+                  isMakeup
                     ? "bg-[#FFD600] hover:bg-yellow-500 text-[#09090B]"
                     : "bg-[#00C566] hover:bg-green-600 text-white"
                 }`}
               >
                 <SignIn size={20} weight="bold" className="mr-2" />
-                {isSubstitution ? "Check In (Substitution)" : "Check In"}
+                {isMakeup ? "Check In (Makeup)" : "Check In"}
               </Button>
 
               <Button variant="ghost" onClick={resetAll} className="w-full text-zinc-500 text-sm">
@@ -331,10 +317,10 @@ export default function ScannerPage() {
                     <ElapsedTime checkInTime={activeSession.check_in_time} />
                   </span>
                 </div>
-                {activeSession.is_substitution && (
+                {activeSession.is_makeup && (
                   <div className="flex justify-between">
-                    <span className="text-xs tracking-[0.15em] uppercase font-bold text-yellow-600">Substituting for</span>
-                    <span className="text-sm font-medium text-yellow-700">{activeSession.original_instructor_name}</span>
+                    <span className="text-xs tracking-[0.15em] uppercase font-bold text-yellow-600">Type</span>
+                    <span className="text-sm font-medium text-yellow-700">Makeup Session</span>
                   </div>
                 )}
               </div>
@@ -383,9 +369,9 @@ export default function ScannerPage() {
                   <p className="text-sm text-zinc-600">
                     {resultData.lesson_name} - {resultData.tab_name}
                   </p>
-                  {resultData.is_substitution && (
+                  {resultData.is_makeup && (
                     <span className="inline-block mt-2 px-3 py-1 bg-yellow-100 text-yellow-800 text-xs font-bold rounded-sm">
-                      SUBSTITUTION
+                      MAKEUP
                     </span>
                   )}
                 </div>

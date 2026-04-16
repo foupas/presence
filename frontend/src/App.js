@@ -12,6 +12,7 @@ import ImportPage from "./pages/ImportPage";
 import LiveDashboardPage from "./pages/LiveDashboardPage";
 import BulkQRPage from "./pages/BulkQRPage";
 import SchedulePage from "./pages/SchedulePage";
+import SummaryPage from "./pages/SummaryPage";
 import Layout from "./components/Layout";
 
 function ProtectedRoute({ children }) {
