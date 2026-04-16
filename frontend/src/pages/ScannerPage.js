@@ -16,6 +16,7 @@ export default function ScannerPage() {
   const [resultData, setResultData] = useState(null);
   const [scanResult, setScanResult] = useState("");
   const scannerInstanceRef = useRef(null);
+  const currentInstructorId = useRef("");
 
   const [manualId, setManualId] = useState("");
 
@@ -31,6 +32,7 @@ export default function ScannerPage() {
 
   const handleScanResult = useCallback(async (instructorId) => {
     setScanResult(instructorId);
+    currentInstructorId.current = instructorId;
     try {
       const { data } = await api.post("/scan", { instructor_id: instructorId });
       setInstructor(data.instructor);
@@ -86,6 +88,7 @@ export default function ScannerPage() {
     setMessage("");
     setResultData(null);
     setScanResult("");
+    currentInstructorId.current = "";
   };
 
   const handleManualScan = () => {
@@ -96,9 +99,10 @@ export default function ScannerPage() {
 
   const handleCheckIn = async () => {
     if (!selectedLesson) return;
+    const iid = currentInstructorId.current || scanResult;
     try {
       const { data } = await api.post("/checkin", {
-        instructor_id: scanResult,
+        instructor_id: iid,
         lesson_uid: selectedLesson,
         is_makeup: isMakeup,
       });
@@ -113,9 +117,10 @@ export default function ScannerPage() {
 
   const handleCheckOut = async () => {
     if (!activeSession) return;
+    const iid = currentInstructorId.current || scanResult;
     try {
       const { data } = await api.post("/checkout", {
-        instructor_id: scanResult,
+        instructor_id: iid,
         session_id: activeSession.session_id,
       });
       setMode("success");

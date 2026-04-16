@@ -197,6 +197,8 @@ async def upload_excel(file: UploadFile = File(...), user=Depends(get_current_us
     with open(ROOT_DIR / 'uploaded_excel.xlsx', 'wb') as f:
         f.write(content)
 
+    await cache_excel_hours()
+
     return {"message": "Excel imported successfully", **{f"{k}_added": v for k, v in counts.items()}}
 
 
@@ -472,6 +474,21 @@ async def check_out(req: CheckOutRequest):
     }
     
     excel_updated = update_excel_file(session_data)
+    
+    # Update cached hours in DB
+    if session.get("sheet_name") and session.get("excel_row"):
+        update_fields = {"$inc": {"total_done": hours}}
+        if session.get("is_makeup"):
+            update_fields["$inc"]["makeup_hours"] = hours
+        # Also decrement remaining
+        await db.excel_hours.update_one(
+            {"sheet_name": session["sheet_name"], "row": session["excel_row"]},
+            update_fields
+        )
+        await db.excel_hours.update_one(
+            {"sheet_name": session["sheet_name"], "row": session["excel_row"], "remaining": {"$gt": 0}},
+            {"$inc": {"remaining": -hours}}
+        )
     
     return {
         "message": f"Check-out! {session['instructor_name']} - {hours:.1f} hours recorded",
@@ -866,6 +883,94 @@ async def force_checkout(session_id: str, user=Depends(get_current_user)):
     return {"message": f"Force checkout: {session['instructor_name']} - {hours:.1f}h", "hours": hours}
 
 
+# --- Hours per Specialization ---
+@api_router.get("/hours/by-specialization")
+async def get_hours_by_specialization(tab_name: Optional[str] = None):
+    """Get hours from cached excel_hours collection (fast, DB-only)"""
+    query = {"sheet_name": tab_name} if tab_name else {}
+    docs = await db.excel_hours.find(query, {"_id": 0}).to_list(500)
+    
+    if not docs:
+        return {"tabs": [], "data": {}}
+    
+    result = {}
+    tabs_set = set()
+    
+    for d in docs:
+        sheet = d["sheet_name"]
+        tabs_set.add(sheet)
+        if sheet not in result:
+            result[sheet] = {"title": d.get("title", sheet), "lessons": [], "total_done": 0, "total_remaining": 0, "total_makeup": 0}
+        result[sheet]["lessons"].append({
+            "lesson_name": d["lesson_name"],
+            "type": d.get("type", ""),
+            "instructor_name": d["instructor_name"],
+            "weekly_hours": d.get("weekly_hours", 0),
+            "makeup_hours": d.get("makeup_hours", 0),
+            "total_done": d.get("total_done", 0),
+            "remaining": d.get("remaining", 0),
+        })
+        result[sheet]["total_done"] = round(result[sheet]["total_done"] + d.get("total_done", 0), 1)
+        result[sheet]["total_remaining"] = round(result[sheet]["total_remaining"] + d.get("remaining", 0), 1)
+        result[sheet]["total_makeup"] = round(result[sheet]["total_makeup"] + d.get("makeup_hours", 0), 1)
+    
+    return {"tabs": sorted(tabs_set), "data": result}
+
+
+async def cache_excel_hours():
+    """Cache Excel hours data in MongoDB for fast access"""
+    filepath = ROOT_DIR / 'uploaded_excel.xlsx'
+    if not filepath.exists():
+        return
+    
+    try:
+        wb = openpyxl.load_workbook(filepath, data_only=True)
+        skip = {'ΗΜΕΡΟΜΗΝΙΕΣ', 'Φύλλο1', 'Application Url', 'ΚΕΝΟ', 'RAW_LINES',
+                'INSTRUCTORS', 'ASSIGNMENTS', 'LESSONS_MASTER', 'SESSIONS', 'AUTO_HELP', 'ATTENDANCE_LOG'}
+        
+        await db.excel_hours.delete_many({})
+        docs = []
+        
+        for sn in wb.sheetnames:
+            if sn in skip:
+                continue
+            ws = wb[sn]
+            title = str(ws.cell(row=3, column=1).value or sn).strip()
+            
+            for row_idx in range(7, min(ws.max_row + 1, 50)):
+                ln = ws.cell(row=row_idx, column=1).value
+                instr = ws.cell(row=row_idx, column=3).value
+                if not ln or not instr:
+                    continue
+                ln = str(ln).strip()
+                instr = str(instr).strip()
+                if ln == "ΜΑΘΗΜΑ" or instr == "ΕΚΠΑΙΔΕΥΤΗΣ":
+                    continue
+                
+                def sf(v):
+                    try: return float(v) if v else 0.0
+                    except: return 0.0
+                
+                docs.append({
+                    "sheet_name": sn,
+                    "title": title,
+                    "row": row_idx,
+                    "lesson_name": ln,
+                    "type": str(ws.cell(row=row_idx, column=2).value or "").strip(),
+                    "instructor_name": instr,
+                    "weekly_hours": sf(ws.cell(row=row_idx, column=4).value),
+                    "makeup_hours": sf(ws.cell(row=row_idx, column=5).value),
+                    "total_done": sf(ws.cell(row=row_idx, column=6).value),
+                    "remaining": sf(ws.cell(row=row_idx, column=8).value),
+                })
+        
+        if docs:
+            await db.excel_hours.insert_many(docs)
+        logger.info(f"Cached {len(docs)} lesson hours in DB")
+    except Exception as e:
+        logger.error(f"Failed to cache hours: {e}")
+
+
 # --- Weeks ---
 @api_router.get("/weeks")
 async def get_weeks():
@@ -983,6 +1088,7 @@ async def startup():
     await db.excel_mapping.create_index("lesson_uid", unique=True)
     await seed_admin()
     await auto_import_excel()
+    await cache_excel_hours()
 
 
 app.include_router(api_router)

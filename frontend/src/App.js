@@ -13,6 +13,7 @@ import LiveDashboardPage from "./pages/LiveDashboardPage";
 import BulkQRPage from "./pages/BulkQRPage";
 import SchedulePage from "./pages/SchedulePage";
 import SummaryPage from "./pages/SummaryPage";
+import HoursPage from "./pages/HoursPage";
 import Layout from "./components/Layout";
 
 function ProtectedRoute({ children }) {
@@ -59,6 +60,7 @@ function AppRoutes() {
         <Route path="attendance" element={<AttendancePage />} />
         <Route path="schedule" element={<SchedulePage />} />
         <Route path="summary" element={<SummaryPage />} />
+        <Route path="hours" element={<HoursPage />} />
         <Route path="import" element={<ImportPage />} />
       </Route>
     </Routes>
