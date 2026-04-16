@@ -58,8 +58,8 @@
 - [x] Substitution recording
 
 ### P1 (Important)
-- [ ] Bulk QR code download/print
-- [ ] Weekly schedule view
+- [x] Bulk QR code download/print (88 QR codes grid with Print All)
+- [x] Weekly schedule view (week selector, dates bar, lessons per specialization, status)
 - [ ] Per-week attendance summary
 - [ ] Email notifications
 
