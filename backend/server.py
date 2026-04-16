@@ -5,7 +5,7 @@ ROOT_DIR = Path(__file__).parent
 load_dotenv(ROOT_DIR / '.env')
 
 from fastapi import FastAPI, APIRouter, HTTPException, Request, UploadFile, File, Depends
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
 from starlette.middleware.cors import CORSMiddleware
 from motor.motor_asyncio import AsyncIOMotorClient
 import os
@@ -18,8 +18,8 @@ import base64
 import qrcode
 import openpyxl
 from datetime import datetime, timezone, timedelta
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List, Optional
+from pydantic import BaseModel, Field
+from typing import Optional
 from bson import ObjectId
 
 # MongoDB connection
@@ -30,7 +30,6 @@ db = client[os.environ['DB_NAME']]
 app = FastAPI()
 api_router = APIRouter(prefix="/api")
 
-# Logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
 logger = logging.getLogger(__name__)
 
@@ -40,11 +39,10 @@ def get_jwt_secret():
     return os.environ["JWT_SECRET"]
 
 def hash_password(password: str) -> str:
-    salt = bcrypt.gensalt()
-    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
+    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return bcrypt.checkpw(plain_password.encode("utf-8"), hashed_password.encode("utf-8"))
+def verify_password(plain: str, hashed: str) -> bool:
+    return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
 
 def create_access_token(user_id: str, email: str) -> str:
     payload = {"sub": user_id, "email": email, "exp": datetime.now(timezone.utc) + timedelta(minutes=60), "type": "access"}
@@ -82,19 +80,24 @@ class LoginRequest(BaseModel):
     email: str
     password: str
 
-class AttendanceScanRequest(BaseModel):
+class CheckInRequest(BaseModel):
     instructor_id: str
-    lesson_id: Optional[str] = None
+    lesson_uid: str
 
-class SubstitutionRequest(BaseModel):
+class CheckOutRequest(BaseModel):
+    instructor_id: str
+    session_id: str
+
+class ScanRequest(BaseModel):
+    instructor_id: str
+
+class SubstitutionCheckInRequest(BaseModel):
     substitute_instructor_id: str
-    original_lesson_id: str
-    hours: float = 0
+    original_lesson_uid: str
 
-# --- Auth Endpoints ---
+# --- Auth ---
 @api_router.post("/auth/login")
 async def login(req: LoginRequest):
-    from fastapi.responses import JSONResponse
     email = req.email.strip().lower()
     user = await db.users.find_one({"email": email})
     if not user or not verify_password(req.password, user["password_hash"]):
@@ -103,11 +106,8 @@ async def login(req: LoginRequest):
     access_token = create_access_token(user_id, email)
     refresh_token = create_refresh_token(user_id)
     response = JSONResponse(content={
-        "id": user_id,
-        "email": user["email"],
-        "name": user.get("name", ""),
-        "role": user.get("role", "user"),
-        "access_token": access_token
+        "id": user_id, "email": user["email"], "name": user.get("name", ""),
+        "role": user.get("role", "user"), "access_token": access_token
     })
     response.set_cookie(key="access_token", value=access_token, httponly=True, secure=False, samesite="lax", max_age=3600, path="/")
     response.set_cookie(key="refresh_token", value=refresh_token, httponly=True, secure=False, samesite="lax", max_age=604800, path="/")
@@ -119,7 +119,6 @@ async def get_me(user=Depends(get_current_user)):
 
 @api_router.post("/auth/logout")
 async def logout():
-    from fastapi.responses import JSONResponse
     response = JSONResponse(content={"message": "Logged out"})
     response.delete_cookie("access_token", path="/")
     response.delete_cookie("refresh_token", path="/")
@@ -131,129 +130,446 @@ async def upload_excel(file: UploadFile = File(...), user=Depends(get_current_us
     content = await file.read()
     wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
     
-    # Parse INSTRUCTORS
-    instructors_added = 0
+    counts = {"instructors": 0, "lessons": 0, "assignments": 0, "weeks": 0}
+
     if 'INSTRUCTORS' in wb.sheetnames:
         ws = wb['INSTRUCTORS']
         for row in ws.iter_rows(min_row=2, values_only=True):
             if row[0] and row[1]:
-                instructor_id = str(row[0]).strip()
-                display_name = str(row[1]).strip()
-                active = str(row[2]).strip().upper() == 'TRUE' if row[2] else True
                 await db.instructors.update_one(
-                    {"instructor_id": instructor_id},
-                    {"$set": {
-                        "instructor_id": instructor_id,
-                        "display_name": display_name,
-                        "active": active,
-                        "updated_at": datetime.now(timezone.utc).isoformat()
-                    }},
-                    upsert=True
-                )
-                instructors_added += 1
+                    {"instructor_id": str(row[0]).strip()},
+                    {"$set": {"instructor_id": str(row[0]).strip(), "display_name": str(row[1]).strip(),
+                              "active": str(row[2]).strip().upper() == 'TRUE' if row[2] else True,
+                              "updated_at": datetime.now(timezone.utc).isoformat()}},
+                    upsert=True)
+                counts["instructors"] += 1
 
-    # Parse LESSONS_MASTER
-    lessons_added = 0
     if 'LESSONS_MASTER' in wb.sheetnames:
         ws = wb['LESSONS_MASTER']
         for row in ws.iter_rows(min_row=2, values_only=True):
             if row[0] and row[1]:
-                tab_name = str(row[0]).strip()
-                lesson_name = str(row[1]).strip()
-                scheduled_name = str(row[2]).strip() if row[2] else ""
-                scheduled_id = str(row[3]).strip() if row[3] else ""
-                active = str(row[4]).strip().upper() == 'TRUE' if row[4] else True
-                lesson_uid = f"{tab_name}_{lesson_name}_{scheduled_id}"
+                tab = str(row[0]).strip()
+                name = str(row[1]).strip()
+                sid = str(row[3]).strip() if row[3] else ""
+                uid = f"{tab}_{name}_{sid}"
                 await db.lessons.update_one(
-                    {"lesson_uid": lesson_uid},
-                    {"$set": {
-                        "lesson_uid": lesson_uid,
-                        "tab_name": tab_name,
-                        "lesson_name": lesson_name,
-                        "scheduled_display_name": scheduled_name,
-                        "scheduled_instructor_id": scheduled_id,
-                        "active": active,
-                        "updated_at": datetime.now(timezone.utc).isoformat()
-                    }},
-                    upsert=True
-                )
-                lessons_added += 1
+                    {"lesson_uid": uid},
+                    {"$set": {"lesson_uid": uid, "tab_name": tab, "lesson_name": name,
+                              "scheduled_display_name": str(row[2]).strip() if row[2] else "",
+                              "scheduled_instructor_id": sid,
+                              "active": str(row[4]).strip().upper() == 'TRUE' if row[4] else True,
+                              "updated_at": datetime.now(timezone.utc).isoformat()}},
+                    upsert=True)
+                counts["lessons"] += 1
 
-    # Parse ASSIGNMENTS
-    assignments_added = 0
     if 'ASSIGNMENTS' in wb.sheetnames:
         ws = wb['ASSIGNMENTS']
         for row in ws.iter_rows(min_row=2, values_only=True):
             if row[0] and row[1] and row[2]:
-                instructor_id = str(row[0]).strip()
-                tab_name = str(row[1]).strip()
-                lesson_name = str(row[2]).strip()
-                assign_uid = f"{instructor_id}_{tab_name}_{lesson_name}"
+                iid = str(row[0]).strip()
+                tab = str(row[1]).strip()
+                name = str(row[2]).strip()
+                auid = f"{iid}_{tab}_{name}"
                 await db.assignments.update_one(
-                    {"assign_uid": assign_uid},
-                    {"$set": {
-                        "assign_uid": assign_uid,
-                        "instructor_id": instructor_id,
-                        "tab_name": tab_name,
-                        "lesson_name": lesson_name,
-                        "updated_at": datetime.now(timezone.utc).isoformat()
-                    }},
-                    upsert=True
-                )
-                assignments_added += 1
+                    {"assign_uid": auid},
+                    {"$set": {"assign_uid": auid, "instructor_id": iid, "tab_name": tab,
+                              "lesson_name": name, "updated_at": datetime.now(timezone.utc).isoformat()}},
+                    upsert=True)
+                counts["assignments"] += 1
 
-    # Parse ΗΜΕΡΟΜΗΝΙΕΣ (weeks)
-    weeks_added = 0
     if 'ΗΜΕΡΟΜΗΝΙΕΣ' in wb.sheetnames:
         ws = wb['ΗΜΕΡΟΜΗΝΙΕΣ']
         for row in ws.iter_rows(min_row=2, max_row=20, values_only=True):
             if row[0]:
-                week_label = str(row[0]).strip()
+                wl = str(row[0]).strip()
                 dates = {}
-                days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday']
-                for i, day in enumerate(days):
-                    cell_val = row[i + 1] if i + 1 < len(row) else None
-                    if cell_val and isinstance(cell_val, datetime):
-                        dates[day] = cell_val.isoformat()
+                for i, day in enumerate(['monday', 'tuesday', 'wednesday', 'thursday', 'friday']):
+                    v = row[i + 1] if i + 1 < len(row) else None
+                    if v and isinstance(v, datetime):
+                        dates[day] = v.isoformat()
                 if dates:
                     await db.weeks.update_one(
-                        {"week_label": week_label},
-                        {"$set": {
-                            "week_label": week_label,
-                            "dates": dates,
-                            "updated_at": datetime.now(timezone.utc).isoformat()
-                        }},
-                        upsert=True
-                    )
-                    weeks_added += 1
+                        {"week_label": wl},
+                        {"$set": {"week_label": wl, "dates": dates, "updated_at": datetime.now(timezone.utc).isoformat()}},
+                        upsert=True)
+                    counts["weeks"] += 1
 
-    # Save file to disk
+    # Build lesson-to-row mapping for Excel updates
+    await build_excel_mapping(wb)
+
     with open(ROOT_DIR / 'uploaded_excel.xlsx', 'wb') as f:
         f.write(content)
 
-    return {
-        "message": "Excel imported successfully",
-        "instructors_added": instructors_added,
-        "lessons_added": lessons_added,
-        "assignments_added": assignments_added,
-        "weeks_added": weeks_added
+    return {"message": "Excel imported successfully", **{f"{k}_added": v for k, v in counts.items()}}
+
+
+async def build_excel_mapping(wb):
+    """Build a mapping of lesson_uid -> {sheet, row, col_total, col_remaining, col_sub_hours}"""
+    await db.excel_mapping.delete_many({})
+    
+    # Each specialization sheet has same structure:
+    # Row 5 = headers, Row 7+ = lessons
+    # Col A = lesson name, Col B = type, Col C = instructor, Col D = weekly hours
+    # Col E = substitution hours (ΩΡΕΣ ΑΝΑΠΛ), Col F = total done (ΣΥΝΟΛΟ), Col H = remaining (ΥΠΟΛΟΙΠΟ)
+    
+    skip_sheets = {'ΗΜΕΡΟΜΗΝΙΕΣ', 'Φύλλο1', 'Application Url', 'ΚΕΝΟ', 'RAW_LINES', 
+                   'INSTRUCTORS', 'ASSIGNMENTS', 'LESSONS_MASTER', 'SESSIONS', 'AUTO_HELP', 'ATTENDANCE_LOG'}
+    
+    for sheet_name in wb.sheetnames:
+        if sheet_name in skip_sheets:
+            continue
+        ws = wb[sheet_name]
+        for row_idx in range(7, min(ws.max_row + 1, 50)):
+            lesson_name = ws.cell(row=row_idx, column=1).value
+            instructor_name = ws.cell(row=row_idx, column=3).value
+            if not lesson_name or not instructor_name:
+                continue
+            
+            lesson_name = str(lesson_name).strip()
+            instructor_name = str(instructor_name).strip()
+            
+            # Find the instructor_id from display_name
+            instructor = await db.instructors.find_one({"display_name": instructor_name}, {"_id": 0})
+            instructor_id = instructor["instructor_id"] if instructor else ""
+            
+            lesson_uid_candidate = f"{sheet_name}_{lesson_name}_{instructor_id}"
+            
+            # Check if this lesson_uid exists
+            lesson = await db.lessons.find_one({"lesson_uid": lesson_uid_candidate}, {"_id": 0})
+            if not lesson:
+                # Try matching by tab_name and lesson_name alone
+                lesson = await db.lessons.find_one({
+                    "tab_name": sheet_name,
+                    "lesson_name": lesson_name,
+                    "scheduled_display_name": instructor_name
+                }, {"_id": 0})
+            
+            uid = lesson["lesson_uid"] if lesson else lesson_uid_candidate
+            
+            await db.excel_mapping.update_one(
+                {"lesson_uid": uid},
+                {"$set": {
+                    "lesson_uid": uid,
+                    "sheet_name": sheet_name,
+                    "row": row_idx,
+                    "col_total": 6,       # F = ΣΥΝΟΛΟ
+                    "col_remaining": 8,   # H = ΥΠΟΛΟΙΠΟ
+                    "col_sub_hours": 5,   # E = ΩΡΕΣ ΑΝΑΠΛ
+                    "col_weekly_hours": 4, # D = ΩΡΕΣ ΕΒΔ
+                    "instructor_name": instructor_name,
+                    "lesson_name": lesson_name
+                }},
+                upsert=True
+            )
+
+
+def update_excel_file(session_data):
+    """Update the Excel file with attendance data after checkout"""
+    filepath = ROOT_DIR / 'uploaded_excel.xlsx'
+    if not filepath.exists():
+        logger.warning("No Excel file to update")
+        return False
+    
+    try:
+        wb = openpyxl.load_workbook(filepath)
+        
+        sheet_name = session_data.get("sheet_name")
+        row = session_data.get("excel_row")
+        hours = session_data.get("hours", 0)
+        is_substitution = session_data.get("is_substitution", False)
+        
+        if sheet_name and row and sheet_name in wb.sheetnames:
+            ws = wb[sheet_name]
+            
+            # Update ΣΥΝΟΛΟ (total hours done) - Column F
+            current_total = ws.cell(row=row, column=6).value or 0
+            try:
+                current_total = float(current_total)
+            except (ValueError, TypeError):
+                current_total = 0
+            ws.cell(row=row, column=6).value = current_total + hours
+            
+            # Update ΥΠΟΛΟΙΠΟ (remaining hours) - Column H
+            current_remaining = ws.cell(row=row, column=8).value or 0
+            try:
+                current_remaining = float(current_remaining)
+            except (ValueError, TypeError):
+                current_remaining = 0
+            ws.cell(row=row, column=8).value = max(0, current_remaining - hours)
+            
+            # If substitution, update ΩΡΕΣ ΑΝΑΠΛ - Column E
+            if is_substitution:
+                current_sub = ws.cell(row=row, column=5).value or 0
+                try:
+                    current_sub = float(current_sub)
+                except (ValueError, TypeError):
+                    current_sub = 0
+                ws.cell(row=row, column=5).value = current_sub + hours
+            
+            logger.info(f"Updated Excel: {sheet_name} row {row}, +{hours}h (total: {current_total + hours})")
+        
+        # Write to SESSIONS sheet
+        if 'SESSIONS' not in wb.sheetnames:
+            ws_sessions = wb.create_sheet('SESSIONS')
+            ws_sessions.append(['SessionID', 'InstructorID', 'DisplayName', 'TabName', 'LessonName',
+                              'Date', 'DayOfWeek', 'WeekNo', 'HoursPlanned', 'StartTS', 'EndTS',
+                              'Status', 'TargetRow', 'StartCellA1', 'SignatureCellA1',
+                              'IsSubstitution', 'ScheduledInstructorID', 'ScheduledDisplayName', 'Note'])
+        else:
+            ws_sessions = wb['SESSIONS']
+        
+        now = datetime.now(timezone.utc)
+        day_names = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
+        day_of_week = day_names[now.weekday()] if now.weekday() < 7 else ''
+        
+        ws_sessions.append([
+            session_data.get("session_id", ""),
+            session_data.get("instructor_id", ""),
+            session_data.get("instructor_name", ""),
+            session_data.get("tab_name", ""),
+            session_data.get("lesson_name", ""),
+            now.strftime("%Y-%m-%d"),
+            day_of_week,
+            "",  # WeekNo
+            hours,
+            session_data.get("check_in_time", ""),
+            session_data.get("check_out_time", ""),
+            "completed",
+            row or "",
+            f"F{row}" if row else "",
+            "",
+            "TRUE" if is_substitution else "FALSE",
+            session_data.get("original_instructor_id", ""),
+            session_data.get("original_instructor_name", ""),
+            ""
+        ])
+        
+        wb.save(filepath)
+        logger.info(f"Excel file saved successfully")
+        return True
+    except Exception as e:
+        logger.error(f"Failed to update Excel: {e}")
+        return False
+
+
+# --- Smart Scan (check-in / check-out) ---
+@api_router.post("/scan")
+async def smart_scan(req: ScanRequest):
+    """Smart scan: if instructor has active session → return checkout info, else → return checkin info"""
+    instructor = await db.instructors.find_one({"instructor_id": req.instructor_id}, {"_id": 0})
+    if not instructor:
+        raise HTTPException(status_code=404, detail="Instructor not found")
+    
+    # Check for active session
+    active_session = await db.sessions.find_one(
+        {"instructor_id": req.instructor_id, "status": "active"},
+        {"_id": 0}
+    )
+    
+    if active_session:
+        # Return checkout info
+        return {
+            "action": "checkout",
+            "instructor": instructor,
+            "active_session": active_session
+        }
+    else:
+        # Return lessons for checkin
+        lessons = await db.lessons.find({"scheduled_instructor_id": req.instructor_id}, {"_id": 0}).to_list(100)
+        all_lessons = await db.lessons.find({}, {"_id": 0}).to_list(500)
+        return {
+            "action": "checkin",
+            "instructor": instructor,
+            "my_lessons": lessons,
+            "all_lessons": all_lessons
+        }
+
+
+@api_router.post("/checkin")
+async def check_in(req: CheckInRequest):
+    """Start a session for an instructor"""
+    instructor = await db.instructors.find_one({"instructor_id": req.instructor_id}, {"_id": 0})
+    if not instructor:
+        raise HTTPException(status_code=404, detail="Instructor not found")
+    
+    lesson = await db.lessons.find_one({"lesson_uid": req.lesson_uid}, {"_id": 0})
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Lesson not found")
+    
+    # Check if already has active session
+    active = await db.sessions.find_one({"instructor_id": req.instructor_id, "status": "active"})
+    if active:
+        raise HTTPException(status_code=400, detail="Already checked in. Please check out first.")
+    
+    # Get excel mapping
+    mapping = await db.excel_mapping.find_one({"lesson_uid": req.lesson_uid}, {"_id": 0})
+    
+    now = datetime.now(timezone.utc)
+    session_id = str(uuid.uuid4())
+    is_sub = lesson.get("scheduled_instructor_id", "") != req.instructor_id
+    
+    session_doc = {
+        "session_id": session_id,
+        "instructor_id": req.instructor_id,
+        "instructor_name": instructor["display_name"],
+        "lesson_uid": req.lesson_uid,
+        "tab_name": lesson.get("tab_name", ""),
+        "lesson_name": lesson.get("lesson_name", ""),
+        "check_in_time": now.isoformat(),
+        "check_out_time": None,
+        "hours": 0,
+        "status": "active",
+        "date": now.strftime("%Y-%m-%d"),
+        "is_substitution": is_sub,
+        "original_instructor_id": lesson.get("scheduled_instructor_id", "") if is_sub else "",
+        "original_instructor_name": lesson.get("scheduled_display_name", "") if is_sub else "",
+        "sheet_name": mapping.get("sheet_name") if mapping else "",
+        "excel_row": mapping.get("row") if mapping else None
     }
+    
+    await db.sessions.insert_one(session_doc)
+    session_doc.pop("_id", None)
+    
+    return {
+        "message": f"Check-in successful! {instructor['display_name']} - {lesson['lesson_name']}",
+        "status": "checked_in",
+        "session": session_doc
+    }
+
+
+@api_router.post("/checkin/substitute")
+async def check_in_substitute(req: SubstitutionCheckInRequest):
+    """Start a substitution session"""
+    instructor = await db.instructors.find_one({"instructor_id": req.substitute_instructor_id}, {"_id": 0})
+    if not instructor:
+        raise HTTPException(status_code=404, detail="Instructor not found")
+    
+    lesson = await db.lessons.find_one({"lesson_uid": req.original_lesson_uid}, {"_id": 0})
+    if not lesson:
+        raise HTTPException(status_code=404, detail="Lesson not found")
+    
+    active = await db.sessions.find_one({"instructor_id": req.substitute_instructor_id, "status": "active"})
+    if active:
+        raise HTTPException(status_code=400, detail="Already checked in. Please check out first.")
+    
+    mapping = await db.excel_mapping.find_one({"lesson_uid": req.original_lesson_uid}, {"_id": 0})
+    
+    now = datetime.now(timezone.utc)
+    session_id = str(uuid.uuid4())
+    
+    session_doc = {
+        "session_id": session_id,
+        "instructor_id": req.substitute_instructor_id,
+        "instructor_name": instructor["display_name"],
+        "lesson_uid": req.original_lesson_uid,
+        "tab_name": lesson.get("tab_name", ""),
+        "lesson_name": lesson.get("lesson_name", ""),
+        "check_in_time": now.isoformat(),
+        "check_out_time": None,
+        "hours": 0,
+        "status": "active",
+        "date": now.strftime("%Y-%m-%d"),
+        "is_substitution": True,
+        "original_instructor_id": lesson.get("scheduled_instructor_id", ""),
+        "original_instructor_name": lesson.get("scheduled_display_name", ""),
+        "sheet_name": mapping.get("sheet_name") if mapping else "",
+        "excel_row": mapping.get("row") if mapping else None
+    }
+    
+    await db.sessions.insert_one(session_doc)
+    session_doc.pop("_id", None)
+    
+    return {
+        "message": f"Substitution check-in! {instructor['display_name']} substituting for {lesson.get('scheduled_display_name', '')}",
+        "status": "checked_in",
+        "session": session_doc
+    }
+
+
+@api_router.post("/checkout")
+async def check_out(req: CheckOutRequest):
+    """End a session, calculate hours, update Excel"""
+    session = await db.sessions.find_one(
+        {"session_id": req.session_id, "instructor_id": req.instructor_id, "status": "active"}
+    )
+    if not session:
+        raise HTTPException(status_code=404, detail="No active session found")
+    
+    now = datetime.now(timezone.utc)
+    check_in_time = datetime.fromisoformat(session["check_in_time"])
+    duration = (now - check_in_time).total_seconds() / 3600  # hours
+    hours = round(duration, 2)
+    
+    # Update session
+    await db.sessions.update_one(
+        {"session_id": req.session_id},
+        {"$set": {
+            "check_out_time": now.isoformat(),
+            "hours": hours,
+            "status": "completed"
+        }}
+    )
+    
+    # Update Excel file
+    session_data = {
+        "session_id": req.session_id,
+        "instructor_id": session["instructor_id"],
+        "instructor_name": session["instructor_name"],
+        "tab_name": session.get("tab_name", ""),
+        "lesson_name": session.get("lesson_name", ""),
+        "check_in_time": session["check_in_time"],
+        "check_out_time": now.isoformat(),
+        "hours": hours,
+        "is_substitution": session.get("is_substitution", False),
+        "original_instructor_id": session.get("original_instructor_id", ""),
+        "original_instructor_name": session.get("original_instructor_name", ""),
+        "sheet_name": session.get("sheet_name", ""),
+        "excel_row": session.get("excel_row")
+    }
+    
+    excel_updated = update_excel_file(session_data)
+    
+    return {
+        "message": f"Check-out! {session['instructor_name']} - {hours:.1f} hours recorded",
+        "status": "checked_out",
+        "hours": hours,
+        "excel_updated": excel_updated,
+        "session_id": req.session_id,
+        "instructor_name": session["instructor_name"],
+        "lesson_name": session.get("lesson_name", ""),
+        "is_substitution": session.get("is_substitution", False),
+        "check_in_time": session["check_in_time"],
+        "check_out_time": now.isoformat()
+    }
+
+
+# --- Live Dashboard ---
+@api_router.get("/live")
+async def get_live_sessions():
+    """Get all currently active (checked-in) sessions"""
+    active = await db.sessions.find({"status": "active"}, {"_id": 0}).to_list(500)
+    now = datetime.now(timezone.utc)
+    for s in active:
+        check_in = datetime.fromisoformat(s["check_in_time"])
+        s["elapsed_hours"] = round((now - check_in).total_seconds() / 3600, 2)
+        s["elapsed_minutes"] = round((now - check_in).total_seconds() / 60, 0)
+    return active
+
 
 # --- Instructors ---
 @api_router.get("/instructors")
 async def get_instructors():
-    instructors = await db.instructors.find({}, {"_id": 0}).to_list(500)
-    return instructors
+    return await db.instructors.find({}, {"_id": 0}).to_list(500)
 
 @api_router.get("/instructors/{instructor_id}")
 async def get_instructor(instructor_id: str):
     instructor = await db.instructors.find_one({"instructor_id": instructor_id}, {"_id": 0})
     if not instructor:
         raise HTTPException(status_code=404, detail="Instructor not found")
-    assignments = await db.assignments.find({"instructor_id": instructor_id}, {"_id": 0}).to_list(100)
     lessons = await db.lessons.find({"scheduled_instructor_id": instructor_id}, {"_id": 0}).to_list(100)
-    attendance = await db.attendance.find({"instructor_id": instructor_id}, {"_id": 0}).sort("scanned_at", -1).to_list(100)
-    return {**instructor, "assignments": assignments, "lessons": lessons, "attendance": attendance}
+    sessions = await db.sessions.find({"instructor_id": instructor_id}, {"_id": 0}).sort("check_in_time", -1).to_list(100)
+    active_session = await db.sessions.find_one({"instructor_id": instructor_id, "status": "active"}, {"_id": 0})
+    return {**instructor, "lessons": lessons, "sessions": sessions, "active_session": active_session}
 
 @api_router.get("/instructors/{instructor_id}/qrcode")
 async def get_qr_code(instructor_id: str):
@@ -267,113 +583,23 @@ async def get_qr_code(instructor_id: str):
     buf = io.BytesIO()
     img.save(buf, format='PNG')
     buf.seek(0)
-    img_base64 = base64.b64encode(buf.read()).decode('utf-8')
-    return {"instructor_id": instructor_id, "display_name": instructor["display_name"], "qr_code": f"data:image/png;base64,{img_base64}"}
+    return {"instructor_id": instructor_id, "display_name": instructor["display_name"],
+            "qr_code": f"data:image/png;base64,{base64.b64encode(buf.read()).decode('utf-8')}"}
 
 # --- Lessons ---
 @api_router.get("/lessons")
 async def get_lessons(tab_name: Optional[str] = None):
-    query = {}
-    if tab_name:
-        query["tab_name"] = tab_name
-    lessons = await db.lessons.find(query, {"_id": 0}).to_list(500)
-    return lessons
+    query = {"tab_name": tab_name} if tab_name else {}
+    return await db.lessons.find(query, {"_id": 0}).to_list(500)
 
 @api_router.get("/lessons/tabs")
 async def get_lesson_tabs():
-    tabs = await db.lessons.distinct("tab_name")
-    return tabs
+    return await db.lessons.distinct("tab_name")
 
-# --- Attendance ---
-@api_router.post("/attendance/scan")
-async def scan_attendance(req: AttendanceScanRequest):
-    instructor = await db.instructors.find_one({"instructor_id": req.instructor_id}, {"_id": 0})
-    if not instructor:
-        raise HTTPException(status_code=404, detail="Instructor not found")
-    
-    # Get instructor assignments
-    assignments = await db.assignments.find({"instructor_id": req.instructor_id}, {"_id": 0}).to_list(100)
-    lessons = await db.lessons.find({"scheduled_instructor_id": req.instructor_id}, {"_id": 0}).to_list(100)
-    
-    now = datetime.now(timezone.utc)
-    today_str = now.strftime("%Y-%m-%d")
-    
-    if req.lesson_id:
-        # Record attendance for specific lesson
-        lesson = await db.lessons.find_one({"lesson_uid": req.lesson_id}, {"_id": 0})
-        if not lesson:
-            raise HTTPException(status_code=404, detail="Lesson not found")
-        
-        existing = await db.attendance.find_one({
-            "instructor_id": req.instructor_id,
-            "lesson_uid": req.lesson_id,
-            "date": today_str
-        })
-        if existing:
-            return {"message": "Already recorded", "status": "duplicate", "instructor": instructor}
-        
-        record_id = str(uuid.uuid4())
-        await db.attendance.insert_one({
-            "record_id": record_id,
-            "instructor_id": req.instructor_id,
-            "instructor_name": instructor["display_name"],
-            "lesson_uid": req.lesson_id,
-            "tab_name": lesson.get("tab_name", ""),
-            "lesson_name": lesson.get("lesson_name", ""),
-            "date": today_str,
-            "scanned_at": now.isoformat(),
-            "type": "regular",
-            "status": "present"
-        })
-        return {"message": "Attendance recorded", "status": "success", "record_id": record_id, "instructor": instructor, "lesson": lesson}
-    
-    return {
-        "instructor": instructor,
-        "assignments": assignments,
-        "lessons": lessons,
-        "status": "select_lesson"
-    }
-
-@api_router.post("/attendance/substitute")
-async def record_substitution(req: SubstitutionRequest):
-    substitute = await db.instructors.find_one({"instructor_id": req.substitute_instructor_id}, {"_id": 0})
-    if not substitute:
-        raise HTTPException(status_code=404, detail="Substitute instructor not found")
-    
-    lesson = await db.lessons.find_one({"lesson_uid": req.original_lesson_id}, {"_id": 0})
-    if not lesson:
-        raise HTTPException(status_code=404, detail="Lesson not found")
-    
-    now = datetime.now(timezone.utc)
-    today_str = now.strftime("%Y-%m-%d")
-    record_id = str(uuid.uuid4())
-    
-    await db.attendance.insert_one({
-        "record_id": record_id,
-        "instructor_id": req.substitute_instructor_id,
-        "instructor_name": substitute["display_name"],
-        "lesson_uid": req.original_lesson_id,
-        "tab_name": lesson.get("tab_name", ""),
-        "lesson_name": lesson.get("lesson_name", ""),
-        "original_instructor_id": lesson.get("scheduled_instructor_id", ""),
-        "original_instructor_name": lesson.get("scheduled_display_name", ""),
-        "date": today_str,
-        "scanned_at": now.isoformat(),
-        "hours": req.hours,
-        "type": "substitution",
-        "status": "present"
-    })
-    
-    # Update lesson substitution hours
-    await db.lessons.update_one(
-        {"lesson_uid": req.original_lesson_id},
-        {"$inc": {"substitution_hours": req.hours}}
-    )
-    
-    return {"message": "Substitution recorded", "status": "success", "record_id": record_id}
-
-@api_router.get("/attendance")
-async def get_attendance(date: Optional[str] = None, instructor_id: Optional[str] = None, tab_name: Optional[str] = None):
+# --- Sessions/Attendance ---
+@api_router.get("/sessions")
+async def get_sessions(date: Optional[str] = None, instructor_id: Optional[str] = None, 
+                       tab_name: Optional[str] = None, status: Optional[str] = None):
     query = {}
     if date:
         query["date"] = date
@@ -381,30 +607,39 @@ async def get_attendance(date: Optional[str] = None, instructor_id: Optional[str
         query["instructor_id"] = instructor_id
     if tab_name:
         query["tab_name"] = tab_name
-    records = await db.attendance.find(query, {"_id": 0}).sort("scanned_at", -1).to_list(1000)
-    return records
+    if status:
+        query["status"] = status
+    return await db.sessions.find(query, {"_id": 0}).sort("check_in_time", -1).to_list(1000)
 
 @api_router.get("/attendance/stats")
-async def get_attendance_stats():
+async def get_stats():
     total_instructors = await db.instructors.count_documents({})
     total_lessons = await db.lessons.count_documents({})
-    total_attendance = await db.attendance.count_documents({})
-    today_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    today_attendance = await db.attendance.count_documents({"date": today_str})
-    total_substitutions = await db.attendance.count_documents({"type": "substitution"})
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    active_now = await db.sessions.count_documents({"status": "active"})
+    today_sessions = await db.sessions.count_documents({"date": today})
+    total_completed = await db.sessions.count_documents({"status": "completed"})
+    total_substitutions = await db.sessions.count_documents({"is_substitution": True})
+    
+    # Calculate total hours
+    pipeline = [{"$match": {"status": "completed"}}, {"$group": {"_id": None, "total": {"$sum": "$hours"}}}]
+    result = await db.sessions.aggregate(pipeline).to_list(1)
+    total_hours = round(result[0]["total"], 1) if result else 0
+    
     return {
         "total_instructors": total_instructors,
         "total_lessons": total_lessons,
-        "total_attendance": total_attendance,
-        "today_attendance": today_attendance,
-        "total_substitutions": total_substitutions
+        "active_now": active_now,
+        "today_sessions": today_sessions,
+        "total_completed": total_completed,
+        "total_substitutions": total_substitutions,
+        "total_hours": total_hours
     }
 
 # --- Weeks ---
 @api_router.get("/weeks")
 async def get_weeks():
-    weeks = await db.weeks.find({}, {"_id": 0}).to_list(20)
-    return weeks
+    return await db.weeks.find({}, {"_id": 0}).to_list(20)
 
 # --- Export ---
 @api_router.get("/export/excel")
@@ -413,147 +648,99 @@ async def export_excel(user=Depends(get_current_user)):
     if not filepath.exists():
         raise HTTPException(status_code=404, detail="No Excel file uploaded yet")
     
-    wb = openpyxl.load_workbook(filepath)
-    
-    # Get all attendance records
-    records = await db.attendance.find({}, {"_id": 0}).to_list(10000)
-    
-    # Add ATTENDANCE_LOG sheet
-    if 'ATTENDANCE_LOG' in wb.sheetnames:
-        del wb['ATTENDANCE_LOG']
-    ws = wb.create_sheet('ATTENDANCE_LOG')
-    headers = ['Record ID', 'Date', 'Instructor ID', 'Instructor Name', 'Tab', 'Lesson', 'Type', 'Status', 'Original Instructor', 'Hours', 'Scanned At']
-    ws.append(headers)
-    
-    for rec in records:
-        ws.append([
-            rec.get("record_id", ""),
-            rec.get("date", ""),
-            rec.get("instructor_id", ""),
-            rec.get("instructor_name", ""),
-            rec.get("tab_name", ""),
-            rec.get("lesson_name", ""),
-            rec.get("type", ""),
-            rec.get("status", ""),
-            rec.get("original_instructor_name", ""),
-            rec.get("hours", ""),
-            rec.get("scanned_at", "")
-        ])
-    
     buf = io.BytesIO()
-    wb.save(buf)
+    with open(filepath, 'rb') as f:
+        buf.write(f.read())
     buf.seek(0)
     
     return StreamingResponse(
-        buf,
-        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        buf, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         headers={"Content-Disposition": "attachment; filename=attendance_export.xlsx"}
     )
 
-# --- Auto-import on startup if file exists ---
+# --- Auto-import ---
 async def auto_import_excel():
     filepath = ROOT_DIR / 'uploaded_excel.xlsx'
-    if filepath.exists():
-        count = await db.instructors.count_documents({})
-        if count == 0:
-            logger.info("Auto-importing Excel file...")
-            with open(filepath, 'rb') as f:
-                content = f.read()
-            wb = openpyxl.load_workbook(io.BytesIO(content), data_only=True)
-            
-            if 'INSTRUCTORS' in wb.sheetnames:
-                ws = wb['INSTRUCTORS']
-                for row in ws.iter_rows(min_row=2, values_only=True):
-                    if row[0] and row[1]:
-                        await db.instructors.update_one(
-                            {"instructor_id": str(row[0]).strip()},
-                            {"$set": {
-                                "instructor_id": str(row[0]).strip(),
-                                "display_name": str(row[1]).strip(),
-                                "active": str(row[2]).strip().upper() == 'TRUE' if row[2] else True,
-                                "updated_at": datetime.now(timezone.utc).isoformat()
-                            }},
-                            upsert=True
-                        )
+    if not filepath.exists():
+        return
+    count = await db.instructors.count_documents({})
+    if count > 0:
+        # Still build mapping even if data exists
+        wb = openpyxl.load_workbook(filepath, data_only=True)
+        await build_excel_mapping(wb)
+        return
+    
+    logger.info("Auto-importing Excel file...")
+    wb = openpyxl.load_workbook(filepath, data_only=True)
+    
+    if 'INSTRUCTORS' in wb.sheetnames:
+        for row in wb['INSTRUCTORS'].iter_rows(min_row=2, values_only=True):
+            if row[0] and row[1]:
+                await db.instructors.update_one(
+                    {"instructor_id": str(row[0]).strip()},
+                    {"$set": {"instructor_id": str(row[0]).strip(), "display_name": str(row[1]).strip(),
+                              "active": str(row[2]).strip().upper() == 'TRUE' if row[2] else True,
+                              "updated_at": datetime.now(timezone.utc).isoformat()}},
+                    upsert=True)
 
-            if 'LESSONS_MASTER' in wb.sheetnames:
-                ws = wb['LESSONS_MASTER']
-                for row in ws.iter_rows(min_row=2, values_only=True):
-                    if row[0] and row[1]:
-                        tab_name = str(row[0]).strip()
-                        lesson_name = str(row[1]).strip()
-                        scheduled_id = str(row[3]).strip() if row[3] else ""
-                        lesson_uid = f"{tab_name}_{lesson_name}_{scheduled_id}"
-                        await db.lessons.update_one(
-                            {"lesson_uid": lesson_uid},
-                            {"$set": {
-                                "lesson_uid": lesson_uid,
-                                "tab_name": tab_name,
-                                "lesson_name": lesson_name,
-                                "scheduled_display_name": str(row[2]).strip() if row[2] else "",
-                                "scheduled_instructor_id": scheduled_id,
-                                "active": str(row[4]).strip().upper() == 'TRUE' if row[4] else True,
-                                "updated_at": datetime.now(timezone.utc).isoformat()
-                            }},
-                            upsert=True
-                        )
+    if 'LESSONS_MASTER' in wb.sheetnames:
+        for row in wb['LESSONS_MASTER'].iter_rows(min_row=2, values_only=True):
+            if row[0] and row[1]:
+                tab = str(row[0]).strip(); name = str(row[1]).strip()
+                sid = str(row[3]).strip() if row[3] else ""
+                uid = f"{tab}_{name}_{sid}"
+                await db.lessons.update_one(
+                    {"lesson_uid": uid},
+                    {"$set": {"lesson_uid": uid, "tab_name": tab, "lesson_name": name,
+                              "scheduled_display_name": str(row[2]).strip() if row[2] else "",
+                              "scheduled_instructor_id": sid, 
+                              "active": str(row[4]).strip().upper() == 'TRUE' if row[4] else True,
+                              "updated_at": datetime.now(timezone.utc).isoformat()}},
+                    upsert=True)
 
-            if 'ASSIGNMENTS' in wb.sheetnames:
-                ws = wb['ASSIGNMENTS']
-                for row in ws.iter_rows(min_row=2, values_only=True):
-                    if row[0] and row[1] and row[2]:
-                        instructor_id = str(row[0]).strip()
-                        tab_name = str(row[1]).strip()
-                        lesson_name = str(row[2]).strip()
-                        assign_uid = f"{instructor_id}_{tab_name}_{lesson_name}"
-                        await db.assignments.update_one(
-                            {"assign_uid": assign_uid},
-                            {"$set": {
-                                "assign_uid": assign_uid,
-                                "instructor_id": instructor_id,
-                                "tab_name": tab_name,
-                                "lesson_name": lesson_name,
-                                "updated_at": datetime.now(timezone.utc).isoformat()
-                            }},
-                            upsert=True
-                        )
+    if 'ASSIGNMENTS' in wb.sheetnames:
+        for row in wb['ASSIGNMENTS'].iter_rows(min_row=2, values_only=True):
+            if row[0] and row[1] and row[2]:
+                iid = str(row[0]).strip(); tab = str(row[1]).strip(); name = str(row[2]).strip()
+                auid = f"{iid}_{tab}_{name}"
+                await db.assignments.update_one(
+                    {"assign_uid": auid},
+                    {"$set": {"assign_uid": auid, "instructor_id": iid, "tab_name": tab,
+                              "lesson_name": name, "updated_at": datetime.now(timezone.utc).isoformat()}},
+                    upsert=True)
 
-            if 'ΗΜΕΡΟΜΗΝΙΕΣ' in wb.sheetnames:
-                ws = wb['ΗΜΕΡΟΜΗΝΙΕΣ']
-                for row in ws.iter_rows(min_row=2, max_row=20, values_only=True):
-                    if row[0]:
-                        week_label = str(row[0]).strip()
-                        dates = {}
-                        days = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday']
-                        for i, day in enumerate(days):
-                            cell_val = row[i + 1] if i + 1 < len(row) else None
-                            if cell_val and isinstance(cell_val, datetime):
-                                dates[day] = cell_val.isoformat()
-                        if dates:
-                            await db.weeks.update_one(
-                                {"week_label": week_label},
-                                {"$set": {"week_label": week_label, "dates": dates, "updated_at": datetime.now(timezone.utc).isoformat()}},
-                                upsert=True
-                            )
-            logger.info("Auto-import complete")
+    if 'ΗΜΕΡΟΜΗΝΙΕΣ' in wb.sheetnames:
+        for row in wb['ΗΜΕΡΟΜΗΝΙΕΣ'].iter_rows(min_row=2, max_row=20, values_only=True):
+            if row[0]:
+                wl = str(row[0]).strip()
+                dates = {}
+                for i, day in enumerate(['monday', 'tuesday', 'wednesday', 'thursday', 'friday']):
+                    v = row[i + 1] if i + 1 < len(row) else None
+                    if v and isinstance(v, datetime):
+                        dates[day] = v.isoformat()
+                if dates:
+                    await db.weeks.update_one(
+                        {"week_label": wl},
+                        {"$set": {"week_label": wl, "dates": dates}},
+                        upsert=True)
+
+    await build_excel_mapping(wb)
+    logger.info("Auto-import complete")
+
 
 async def seed_admin():
     admin_email = os.environ.get("ADMIN_EMAIL", "admin@attendance.com")
     admin_password = os.environ.get("ADMIN_PASSWORD", "admin123")
     existing = await db.users.find_one({"email": admin_email})
     if existing is None:
-        hashed = hash_password(admin_password)
         await db.users.insert_one({
-            "email": admin_email,
-            "password_hash": hashed,
-            "name": "Admin",
-            "role": "admin",
-            "created_at": datetime.now(timezone.utc).isoformat()
+            "email": admin_email, "password_hash": hash_password(admin_password),
+            "name": "Admin", "role": "admin", "created_at": datetime.now(timezone.utc).isoformat()
         })
-        logger.info(f"Admin user seeded: {admin_email}")
+        logger.info(f"Admin seeded: {admin_email}")
     elif not verify_password(admin_password, existing["password_hash"]):
         await db.users.update_one({"email": admin_email}, {"$set": {"password_hash": hash_password(admin_password)}})
-        logger.info("Admin password updated")
+
 
 @app.on_event("startup")
 async def startup():
@@ -561,9 +748,12 @@ async def startup():
     await db.instructors.create_index("instructor_id", unique=True)
     await db.lessons.create_index("lesson_uid", unique=True)
     await db.assignments.create_index("assign_uid", unique=True)
-    await db.attendance.create_index([("instructor_id", 1), ("date", 1)])
+    await db.sessions.create_index([("instructor_id", 1), ("status", 1)])
+    await db.sessions.create_index([("date", 1)])
+    await db.excel_mapping.create_index("lesson_uid", unique=True)
     await seed_admin()
     await auto_import_excel()
+
 
 app.include_router(api_router)
 

@@ -3,7 +3,7 @@ import { useParams, Link } from "react-router-dom";
 import api from "../lib/api";
 import { Card, CardContent, CardHeader, CardTitle } from "../components/ui/card";
 import { Button } from "../components/ui/button";
-import { ArrowLeft, QrCode, BookOpen, CalendarCheck } from "@phosphor-icons/react";
+import { ArrowLeft, QrCode, BookOpen, CalendarCheck, Clock, SignIn } from "@phosphor-icons/react";
 
 export default function InstructorDetailPage() {
   const { id } = useParams();
@@ -142,38 +142,67 @@ export default function InstructorDetailPage() {
         </Card>
       </div>
 
-      {/* Attendance History */}
+      {/* Active Session */}
+      {data.active_session && (
+        <Card className="bg-green-50 border-2 border-[#00C566] rounded-sm animate-fade-in">
+          <CardContent className="p-6 flex items-center gap-4">
+            <div className="w-12 h-12 bg-[#00C566] rounded-sm flex items-center justify-center">
+              <SignIn size={24} weight="bold" className="text-white" />
+            </div>
+            <div>
+              <p className="font-bold text-[#09090B] font-['Work_Sans']">Currently Checked In</p>
+              <p className="text-sm text-zinc-600">{data.active_session.lesson_name}</p>
+              <p className="text-xs text-zinc-500 tabular-nums">
+                Since {new Date(data.active_session.check_in_time).toLocaleTimeString()}
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Session History */}
       <Card className="bg-white border border-zinc-200 rounded-sm">
         <CardHeader className="pb-3">
           <CardTitle className="flex items-center gap-2 text-lg font-semibold font-['Work_Sans'] text-[#09090B]">
             <CalendarCheck size={20} weight="bold" className="text-[#00C566]" />
-            Attendance History
+            Session History
           </CardTitle>
         </CardHeader>
         <CardContent>
-          {data.attendance && data.attendance.length > 0 ? (
+          {data.sessions && data.sessions.length > 0 ? (
             <div className="overflow-x-auto">
-              <table className="w-full text-sm" data-testid="attendance-history-table">
+              <table className="w-full text-sm" data-testid="session-history-table">
                 <thead>
                   <tr className="border-b border-zinc-200">
                     <th className="text-left py-3 px-4 text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Date</th>
                     <th className="text-left py-3 px-4 text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Lesson</th>
                     <th className="text-left py-3 px-4 text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Type</th>
-                    <th className="text-left py-3 px-4 text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Time</th>
+                    <th className="text-left py-3 px-4 text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Check In</th>
+                    <th className="text-left py-3 px-4 text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Check Out</th>
+                    <th className="text-left py-3 px-4 text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Hours</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {data.attendance.map((rec, idx) => (
+                  {data.sessions.map((s, idx) => (
                     <tr key={idx} className="border-b border-zinc-100 last:border-0">
-                      <td className="py-3 px-4 tabular-nums font-medium">{rec.date}</td>
-                      <td className="py-3 px-4 text-zinc-700 truncate max-w-[300px]">{rec.lesson_name}</td>
+                      <td className="py-3 px-4 tabular-nums font-medium">{s.date}</td>
+                      <td className="py-3 px-4 text-zinc-700 truncate max-w-[250px]">{s.lesson_name}</td>
                       <td className="py-3 px-4">
-                        <span className={`inline-block px-2 py-0.5 text-xs font-bold rounded-sm ${rec.type === "substitution" ? "bg-yellow-100 text-yellow-800" : "bg-green-100 text-green-800"}`}>
-                          {rec.type === "substitution" ? "SUBSTITUTE" : "PRESENT"}
+                        <span className={`inline-block px-2 py-0.5 text-xs font-bold rounded-sm ${
+                          s.status === "active" ? "bg-green-100 text-green-800" :
+                          s.is_substitution ? "bg-yellow-100 text-yellow-800" : "bg-blue-100 text-blue-800"
+                        }`}>
+                          {s.status === "active" ? "ACTIVE" : s.is_substitution ? "SUB" : "REG"}
                         </span>
                       </td>
                       <td className="py-3 px-4 text-zinc-500 tabular-nums text-xs">
-                        {rec.scanned_at ? new Date(rec.scanned_at).toLocaleTimeString() : "-"}
+                        {s.check_in_time ? new Date(s.check_in_time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : "-"}
+                      </td>
+                      <td className="py-3 px-4 text-zinc-500 tabular-nums text-xs">
+                        {s.check_out_time ? new Date(s.check_out_time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : "-"}
+                      </td>
+                      <td className="py-3 px-4 font-bold tabular-nums text-[#002FA7]">
+                        {s.status === "completed" ? `${(s.hours || 0).toFixed(1)}h` : "-"}
                       </td>
                     </tr>
                   ))}
@@ -181,7 +210,7 @@ export default function InstructorDetailPage() {
               </table>
             </div>
           ) : (
-            <p className="text-zinc-500 text-sm py-4 text-center">No attendance records yet</p>
+            <p className="text-zinc-500 text-sm py-4 text-center">No sessions yet</p>
           )}
         </CardContent>
       </Card>

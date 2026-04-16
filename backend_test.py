@@ -12,6 +12,8 @@ class AttendanceAPITester:
         self.tests_run = 0
         self.tests_passed = 0
         self.failed_tests = []
+        self.test_instructor_id = "TRK020"  # Test instructor ID
+        self.active_session_id = None
 
     def run_test(self, name, method, endpoint, expected_status, data=None, headers=None):
         """Run a single API test"""
@@ -169,67 +171,187 @@ class AttendanceAPITester:
             stats = response
             print(f"   Instructors: {stats.get('total_instructors', 0)}")
             print(f"   Lessons: {stats.get('total_lessons', 0)}")
-            print(f"   Today Attendance: {stats.get('today_attendance', 0)}")
+            print(f"   Active Now: {stats.get('active_now', 0)}")
+            print(f"   Today Sessions: {stats.get('today_sessions', 0)}")
+            print(f"   Total Hours: {stats.get('total_hours', 0)}")
             return stats.get('total_instructors', 0) > 0 and stats.get('total_lessons', 0) > 0
         return False
 
-    def test_scan_attendance(self, instructor_id="TRK001"):
-        """Test scan attendance (should return lesson selection)"""
+    def test_smart_scan_checkin(self, instructor_id=None):
+        """Test smart scan for check-in (should return lesson selection)"""
+        if instructor_id is None:
+            instructor_id = self.test_instructor_id
         success, response = self.run_test(
-            f"Scan Attendance for {instructor_id}",
+            f"Smart Scan for {instructor_id} (Check-in)",
             "POST",
-            "attendance/scan",
+            "scan",
             200,
             data={"instructor_id": instructor_id}
         )
         if success:
-            status = response.get('status')
-            print(f"   Scan status: {status}")
-            if status == 'select_lesson':
-                lessons = response.get('lessons', [])
-                print(f"   Available lessons: {len(lessons)}")
-                return len(lessons) > 0
-            return status in ['success', 'duplicate', 'select_lesson']
+            action = response.get('action')
+            print(f"   Scan action: {action}")
+            if action == 'checkin':
+                my_lessons = response.get('my_lessons', [])
+                all_lessons = response.get('all_lessons', [])
+                print(f"   My lessons: {len(my_lessons)}")
+                print(f"   All lessons: {len(all_lessons)}")
+                return len(all_lessons) > 0
+            elif action == 'checkout':
+                print(f"   Already checked in - active session found")
+                return True
+            return False
         return False
 
-    def test_record_attendance_with_lesson(self, instructor_id="TRK001"):
-        """Test recording attendance with a specific lesson"""
-        # First get available lessons for the instructor
+    def test_checkin_regular(self, instructor_id=None):
+        """Test regular check-in"""
+        if instructor_id is None:
+            instructor_id = self.test_instructor_id
+        
+        # First get available lessons
         scan_success, scan_response = self.run_test(
-            f"Get Lessons for {instructor_id}",
+            f"Get Lessons for Check-in {instructor_id}",
             "POST",
-            "attendance/scan",
+            "scan",
             200,
             data={"instructor_id": instructor_id}
         )
         
-        if scan_success and scan_response.get('status') == 'select_lesson':
-            lessons = scan_response.get('lessons', [])
+        if scan_success and scan_response.get('action') == 'checkin':
+            lessons = scan_response.get('my_lessons', []) or scan_response.get('all_lessons', [])
             if lessons:
-                lesson_id = lessons[0]['lesson_uid']
+                lesson_uid = lessons[0]['lesson_uid']
                 success, response = self.run_test(
-                    f"Record Attendance for {instructor_id} - {lesson_id}",
+                    f"Check-in {instructor_id} - {lesson_uid}",
                     "POST",
-                    "attendance/scan",
+                    "checkin",
                     200,
-                    data={"instructor_id": instructor_id, "lesson_id": lesson_id}
+                    data={"instructor_id": instructor_id, "lesson_uid": lesson_uid}
                 )
                 if success:
                     status = response.get('status')
-                    print(f"   Record status: {status}")
-                    return status in ['success', 'duplicate']
+                    session = response.get('session', {})
+                    self.active_session_id = session.get('session_id')
+                    print(f"   Check-in status: {status}")
+                    print(f"   Session ID: {self.active_session_id}")
+                    return status == 'checked_in' and self.active_session_id
         return False
 
-    def test_get_attendance_records(self):
-        """Test get attendance records"""
+    def test_checkin_substitute(self, instructor_id=None):
+        """Test substitution check-in"""
+        if instructor_id is None:
+            instructor_id = self.test_instructor_id
+        
+        # First get available lessons
+        scan_success, scan_response = self.run_test(
+            f"Get Lessons for Substitution {instructor_id}",
+            "POST",
+            "scan",
+            200,
+            data={"instructor_id": instructor_id}
+        )
+        
+        if scan_success and scan_response.get('action') == 'checkin':
+            lessons = scan_response.get('all_lessons', [])
+            if lessons:
+                # Find a lesson not assigned to this instructor
+                lesson_uid = None
+                for lesson in lessons:
+                    if lesson.get('scheduled_instructor_id') != instructor_id:
+                        lesson_uid = lesson['lesson_uid']
+                        break
+                
+                if lesson_uid:
+                    success, response = self.run_test(
+                        f"Substitution Check-in {instructor_id} - {lesson_uid}",
+                        "POST",
+                        "checkin/substitute",
+                        200,
+                        data={"substitute_instructor_id": instructor_id, "original_lesson_uid": lesson_uid}
+                    )
+                    if success:
+                        status = response.get('status')
+                        session = response.get('session', {})
+                        print(f"   Substitution status: {status}")
+                        print(f"   Session ID: {session.get('session_id')}")
+                        return status == 'checked_in'
+        return False
+
+    def test_get_live_sessions(self):
+        """Test get live (active) sessions"""
         success, response = self.run_test(
-            "Get Attendance Records",
+            "Get Live Sessions",
             "GET",
-            "attendance",
+            "live",
             200
         )
         if success:
-            print(f"   Found {len(response)} attendance records")
+            print(f"   Found {len(response)} active sessions")
+            for session in response:
+                print(f"     - {session.get('instructor_name')} ({session.get('elapsed_minutes', 0)}m)")
+            return True  # Can be empty
+        return False
+
+    def test_smart_scan_checkout(self, instructor_id=None):
+        """Test smart scan for check-out (should return checkout info)"""
+        if instructor_id is None:
+            instructor_id = self.test_instructor_id
+        success, response = self.run_test(
+            f"Smart Scan for {instructor_id} (Check-out)",
+            "POST",
+            "scan",
+            200,
+            data={"instructor_id": instructor_id}
+        )
+        if success:
+            action = response.get('action')
+            print(f"   Scan action: {action}")
+            if action == 'checkout':
+                active_session = response.get('active_session', {})
+                print(f"   Active session: {active_session.get('lesson_name', 'Unknown')}")
+                return active_session.get('session_id') is not None
+            return action == 'checkin'  # If no active session, should return checkin
+        return False
+
+    def test_checkout(self, instructor_id=None):
+        """Test check-out"""
+        if instructor_id is None:
+            instructor_id = self.test_instructor_id
+        
+        if not self.active_session_id:
+            print("   No active session to check out")
+            return False
+            
+        success, response = self.run_test(
+            f"Check-out {instructor_id}",
+            "POST",
+            "checkout",
+            200,
+            data={"instructor_id": instructor_id, "session_id": self.active_session_id}
+        )
+        if success:
+            status = response.get('status')
+            hours = response.get('hours', 0)
+            excel_updated = response.get('excel_updated', False)
+            print(f"   Check-out status: {status}")
+            print(f"   Hours recorded: {hours}")
+            print(f"   Excel updated: {excel_updated}")
+            return status == 'checked_out' and hours >= 0
+        return False
+
+    def test_get_sessions(self):
+        """Test get all sessions"""
+        success, response = self.run_test(
+            "Get All Sessions",
+            "GET",
+            "sessions",
+            200
+        )
+        if success:
+            print(f"   Found {len(response)} total sessions")
+            completed = [s for s in response if s.get('status') == 'completed']
+            active = [s for s in response if s.get('status') == 'active']
+            print(f"   Completed: {len(completed)}, Active: {len(active)}")
             return True  # Can be empty initially
         return False
 
@@ -254,12 +376,12 @@ class AttendanceAPITester:
         return success
 
 def main():
-    print("🚀 Starting Attendance Register API Tests")
-    print("=" * 50)
+    print("🚀 Starting Attendance Register API Tests (Check-in/Check-out System)")
+    print("=" * 70)
     
     tester = AttendanceAPITester()
     
-    # Test sequence
+    # Test sequence for new check-in/check-out system
     tests = [
         ("Login", tester.test_login),
         ("Get Current User", tester.test_auth_me),
@@ -269,9 +391,13 @@ def main():
         ("Get Lessons", tester.test_get_lessons),
         ("Get Lesson Tabs", tester.test_get_lesson_tabs),
         ("Get Attendance Stats", tester.test_attendance_stats),
-        ("Scan Attendance", tester.test_scan_attendance),
-        ("Record Attendance", tester.test_record_attendance_with_lesson),
-        ("Get Attendance Records", tester.test_get_attendance_records),
+        ("Smart Scan (Check-in)", tester.test_smart_scan_checkin),
+        ("Regular Check-in", tester.test_checkin_regular),
+        ("Get Live Sessions", tester.test_get_live_sessions),
+        ("Smart Scan (Check-out)", tester.test_smart_scan_checkout),
+        ("Check-out", tester.test_checkout),
+        ("Substitution Check-in", tester.test_checkin_substitute),
+        ("Get All Sessions", tester.test_get_sessions),
         ("Export Excel", tester.test_export_excel),
         ("Logout", tester.test_logout),
     ]
@@ -289,7 +415,7 @@ def main():
             })
     
     # Print summary
-    print("\n" + "=" * 50)
+    print("\n" + "=" * 70)
     print(f"📊 Test Summary:")
     print(f"   Tests run: {tester.tests_run}")
     print(f"   Tests passed: {tester.tests_passed}")

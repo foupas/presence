@@ -9,6 +9,7 @@ import InstructorDetailPage from "./pages/InstructorDetailPage";
 import ScannerPage from "./pages/ScannerPage";
 import AttendancePage from "./pages/AttendancePage";
 import ImportPage from "./pages/ImportPage";
+import LiveDashboardPage from "./pages/LiveDashboardPage";
 import Layout from "./components/Layout";
 
 function ProtectedRoute({ children }) {
@@ -39,6 +40,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/login" element={user ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route path="/scan" element={<ScannerPage />} />
+      <Route path="/live" element={<LiveDashboardPage />} />
       <Route
         path="/"
         element={

@@ -1,12 +1,13 @@
 import { Outlet, NavLink, useNavigate } from "react-router-dom";
 import { useAuth } from "../contexts/AuthContext";
-import { House, Users, QrCode, CalendarCheck, FileArrowUp, SignOut } from "@phosphor-icons/react";
+import { House, Users, QrCode, CalendarCheck, FileArrowUp, SignOut, Broadcast } from "@phosphor-icons/react";
 
 const navItems = [
   { to: "/", label: "Dashboard", icon: House, end: true },
   { to: "/instructors", label: "Instructors", icon: Users },
   { to: "/attendance", label: "Attendance", icon: CalendarCheck },
   { to: "/import", label: "Import", icon: FileArrowUp },
+  { to: "/live", label: "Live", icon: Broadcast, external: true },
 ];
 
 export default function Layout() {
@@ -32,7 +33,20 @@ export default function Layout() {
             </span>
           </div>
           <nav className="flex items-center gap-1">
-            {navItems.map((item) => (
+            {navItems.map((item) => 
+              item.external ? (
+                <a
+                  key={item.to}
+                  href={item.to}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  data-testid={`nav-${item.label.toLowerCase()}`}
+                  className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-zinc-600 hover:text-[#09090B] hover:bg-zinc-100 transition-colors duration-200"
+                >
+                  <item.icon size={18} weight="bold" />
+                  <span className="hidden sm:inline">{item.label}</span>
+                </a>
+              ) : (
               <NavLink
                 key={item.to}
                 to={item.to}
@@ -49,7 +63,8 @@ export default function Layout() {
                 <item.icon size={18} weight="bold" />
                 <span className="hidden sm:inline">{item.label}</span>
               </NavLink>
-            ))}
+              )
+            )}
             <button
               onClick={handleLogout}
               data-testid="logout-btn"
