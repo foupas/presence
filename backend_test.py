@@ -237,14 +237,14 @@ class AttendanceAPITester:
                     return status == 'checked_in' and self.active_session_id
         return False
 
-    def test_checkin_substitute(self, instructor_id=None):
-        """Test substitution check-in"""
+    def test_checkin_makeup(self, instructor_id=None):
+        """Test makeup (αναπλήρωση) check-in"""
         if instructor_id is None:
             instructor_id = self.test_instructor_id
         
         # First get available lessons
         scan_success, scan_response = self.run_test(
-            f"Get Lessons for Substitution {instructor_id}",
+            f"Get Lessons for Makeup {instructor_id}",
             "POST",
             "scan",
             200,
@@ -252,29 +252,24 @@ class AttendanceAPITester:
         )
         
         if scan_success and scan_response.get('action') == 'checkin':
-            lessons = scan_response.get('all_lessons', [])
+            lessons = scan_response.get('my_lessons', [])
             if lessons:
-                # Find a lesson not assigned to this instructor
-                lesson_uid = None
-                for lesson in lessons:
-                    if lesson.get('scheduled_instructor_id') != instructor_id:
-                        lesson_uid = lesson['lesson_uid']
-                        break
-                
-                if lesson_uid:
-                    success, response = self.run_test(
-                        f"Substitution Check-in {instructor_id} - {lesson_uid}",
-                        "POST",
-                        "checkin/substitute",
-                        200,
-                        data={"substitute_instructor_id": instructor_id, "original_lesson_uid": lesson_uid}
-                    )
-                    if success:
-                        status = response.get('status')
-                        session = response.get('session', {})
-                        print(f"   Substitution status: {status}")
-                        print(f"   Session ID: {session.get('session_id')}")
-                        return status == 'checked_in'
+                lesson_uid = lessons[0]['lesson_uid']
+                success, response = self.run_test(
+                    f"Makeup Check-in {instructor_id} - {lesson_uid}",
+                    "POST",
+                    "checkin",
+                    200,
+                    data={"instructor_id": instructor_id, "lesson_uid": lesson_uid, "is_makeup": True}
+                )
+                if success:
+                    status = response.get('status')
+                    session = response.get('session', {})
+                    is_makeup = session.get('is_makeup', False)
+                    print(f"   Makeup status: {status}")
+                    print(f"   Session ID: {session.get('session_id')}")
+                    print(f"   Is makeup: {is_makeup}")
+                    return status == 'checked_in' and is_makeup
         return False
 
     def test_get_live_sessions(self):
@@ -441,6 +436,90 @@ class AttendanceAPITester:
                 return current_week and current_week.get('week_label') == week_label
         return False
 
+    def test_weekly_summary(self):
+        """Test weekly summary API - FIXED FEATURE"""
+        success, response = self.run_test(
+            "Get Weekly Summary",
+            "GET",
+            "summary/weekly",
+            200
+        )
+        if success:
+            week = response.get('week')
+            all_weeks = response.get('all_weeks', [])
+            instructors = response.get('instructors', [])
+            totals = response.get('totals', {})
+            week_range = response.get('week_range', '')
+            
+            print(f"   Current week: {week.get('week_label') if week else 'None'}")
+            print(f"   Week range: {week_range}")
+            print(f"   Total weeks: {len(all_weeks)}")
+            print(f"   Instructors with data: {len(instructors)}")
+            print(f"   Total hours: {totals.get('total_hours', 0)}")
+            print(f"   Total sessions: {totals.get('total_sessions', 0)}")
+            print(f"   Total makeup hours: {totals.get('total_makeup_hours', 0)}")
+            
+            # Check structure
+            if instructors:
+                first_instructor = instructors[0]
+                required_fields = ['instructor_id', 'instructor_name', 'total_hours', 'regular_hours', 'makeup_hours', 'session_count', 'lessons']
+                has_fields = all(field in first_instructor for field in required_fields)
+                print(f"   Instructor fields present: {has_fields}")
+                return has_fields and len(all_weeks) > 0
+            
+            return len(all_weeks) > 0  # At least should have weeks data
+        return False
+
+    def test_weekly_summary_with_week_param(self):
+        """Test weekly summary API with specific week parameter"""
+        # First get available weeks
+        success, response = self.run_test(
+            "Get Available Weeks for Summary",
+            "GET",
+            "summary/weekly",
+            200
+        )
+        if success and response.get('all_weeks'):
+            # Test with specific week (8η week mentioned in review)
+            week_label = "8η"
+            success2, response2 = self.run_test(
+                f"Get Summary for Week {week_label}",
+                "GET",
+                f"summary/weekly?week_label={week_label}",
+                200
+            )
+            if success2:
+                week = response2.get('week')
+                instructors = response2.get('instructors', [])
+                print(f"   Requested week: {week_label}")
+                print(f"   Returned week: {week.get('week_label') if week else 'None'}")
+                print(f"   Instructors in 8η week: {len(instructors)}")
+                return week and week.get('week_label') == week_label
+        return False
+
+    def test_notifications(self):
+        """Test notifications API - NEW FEATURE"""
+        success, response = self.run_test(
+            "Get Notifications",
+            "GET",
+            "notifications",
+            200
+        )
+        if success:
+            print(f"   Found {len(response)} notifications")
+            if response:
+                first_notif = response[0]
+                required_fields = ['type', 'title', 'message', 'instructor_id', 'session_id']
+                has_fields = all(field in first_notif for field in required_fields)
+                print(f"   Notification fields present: {has_fields}")
+                print(f"   Sample notification type: {first_notif.get('type', 'Unknown')}")
+                print(f"   Sample notification title: {first_notif.get('title', 'Unknown')}")
+                return has_fields
+            else:
+                print("   No notifications (expected if no long sessions)")
+                return True  # Empty notifications is valid
+        return False
+
     def test_export_excel(self):
         """Test export Excel functionality"""
         success, response = self.run_test(
@@ -467,25 +546,28 @@ def main():
     
     tester = AttendanceAPITester()
     
-    # Test sequence for new check-in/check-out system + NEW FEATURES
+    # Test sequence focusing on FIXED FEATURES from review request
     tests = [
         ("Login", tester.test_login),
         ("Get Current User", tester.test_auth_me),
         ("Get Instructors", tester.test_get_instructors),
         ("Get Instructor Detail", tester.test_get_instructor_detail),
         ("Get QR Code", tester.test_get_qr_code),
-        ("Bulk QR Codes (NEW)", tester.test_bulk_qr_codes),  # NEW FEATURE
+        ("Bulk QR Codes", tester.test_bulk_qr_codes),
         ("Get Lessons", tester.test_get_lessons),
         ("Get Lesson Tabs", tester.test_get_lesson_tabs),
-        ("Weekly Schedule (NEW)", tester.test_weekly_schedule),  # NEW FEATURE
-        ("Weekly Schedule with Week Param (NEW)", tester.test_weekly_schedule_with_week_param),  # NEW FEATURE
+        ("Weekly Schedule", tester.test_weekly_schedule),
+        ("Weekly Schedule with Week Param", tester.test_weekly_schedule_with_week_param),
+        ("Weekly Summary (FIXED)", tester.test_weekly_summary),  # FIXED FEATURE
+        ("Weekly Summary with Week Param (FIXED)", tester.test_weekly_summary_with_week_param),  # FIXED FEATURE
+        ("Notifications (NEW)", tester.test_notifications),  # NEW FEATURE
         ("Get Attendance Stats", tester.test_attendance_stats),
         ("Smart Scan (Check-in)", tester.test_smart_scan_checkin),
         ("Regular Check-in", tester.test_checkin_regular),
+        ("Makeup Check-in (FIXED)", tester.test_checkin_makeup),  # FIXED FEATURE - is_makeup field
         ("Get Live Sessions", tester.test_get_live_sessions),
         ("Smart Scan (Check-out)", tester.test_smart_scan_checkout),
         ("Check-out", tester.test_checkout),
-        ("Substitution Check-in", tester.test_checkin_substitute),
         ("Get All Sessions", tester.test_get_sessions),
         ("Export Excel", tester.test_export_excel),
         ("Logout", tester.test_logout),

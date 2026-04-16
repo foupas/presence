@@ -58,6 +58,7 @@ function AppRoutes() {
         <Route path="instructors/:id" element={<InstructorDetailPage />} />
         <Route path="attendance" element={<AttendancePage />} />
         <Route path="schedule" element={<SchedulePage />} />
+        <Route path="summary" element={<SummaryPage />} />
         <Route path="import" element={<ImportPage />} />
       </Route>
     </Routes>
