@@ -355,6 +355,92 @@ class AttendanceAPITester:
             return True  # Can be empty initially
         return False
 
+    def test_bulk_qr_codes(self):
+        """Test bulk QR codes API - NEW FEATURE"""
+        success, response = self.run_test(
+            "Get Bulk QR Codes",
+            "GET",
+            "instructors/qrcodes/bulk",
+            200
+        )
+        if success:
+            print(f"   Found {len(response)} QR codes")
+            if len(response) > 0:
+                first_qr = response[0]
+                has_required_fields = all(field in first_qr for field in ['instructor_id', 'display_name', 'qr_code'])
+                has_base64_qr = first_qr.get('qr_code', '').startswith('data:image/png;base64,')
+                print(f"   Required fields present: {has_required_fields}")
+                print(f"   QR code is base64 PNG: {has_base64_qr}")
+                print(f"   Sample instructor: {first_qr.get('display_name', 'Unknown')}")
+                return has_required_fields and has_base64_qr and len(response) >= 80  # Should have ~88 instructors
+            return False
+        return False
+
+    def test_weekly_schedule(self):
+        """Test weekly schedule API - NEW FEATURE"""
+        success, response = self.run_test(
+            "Get Weekly Schedule",
+            "GET",
+            "schedule/weekly",
+            200
+        )
+        if success:
+            current_week = response.get('current_week')
+            all_weeks = response.get('all_weeks', [])
+            schedule = response.get('schedule', {})
+            today = response.get('today', '')
+            
+            print(f"   Current week: {current_week.get('week_label') if current_week else 'None'}")
+            print(f"   Total weeks: {len(all_weeks)}")
+            print(f"   Schedule tabs: {len(schedule)}")
+            print(f"   Today: {today}")
+            
+            # Check if current week has proper structure
+            if current_week:
+                dates = current_week.get('dates', {})
+                print(f"   Week dates: {list(dates.keys())}")
+                
+            # Check schedule structure
+            if schedule:
+                first_tab = list(schedule.keys())[0]
+                lessons = schedule[first_tab]
+                print(f"   Sample tab '{first_tab}': {len(lessons)} lessons")
+                if lessons:
+                    first_lesson = lessons[0]
+                    required_fields = ['lesson_uid', 'lesson_name', 'instructor_name', 'status']
+                    has_fields = all(field in first_lesson for field in required_fields)
+                    print(f"   Lesson fields present: {has_fields}")
+                    print(f"   Sample lesson status: {first_lesson.get('status', 'Unknown')}")
+                    return has_fields and len(all_weeks) > 0
+            
+            return len(all_weeks) > 0  # At least should have weeks data
+        return False
+
+    def test_weekly_schedule_with_week_param(self):
+        """Test weekly schedule API with specific week parameter"""
+        # First get available weeks
+        success, response = self.run_test(
+            "Get Available Weeks",
+            "GET",
+            "schedule/weekly",
+            200
+        )
+        if success and response.get('all_weeks'):
+            # Test with specific week
+            week_label = response['all_weeks'][0]['week_label']
+            success2, response2 = self.run_test(
+                f"Get Schedule for Week {week_label}",
+                "GET",
+                f"schedule/weekly?week={week_label}",
+                200
+            )
+            if success2:
+                current_week = response2.get('current_week')
+                print(f"   Requested week: {week_label}")
+                print(f"   Returned week: {current_week.get('week_label') if current_week else 'None'}")
+                return current_week and current_week.get('week_label') == week_label
+        return False
+
     def test_export_excel(self):
         """Test export Excel functionality"""
         success, response = self.run_test(
@@ -381,15 +467,18 @@ def main():
     
     tester = AttendanceAPITester()
     
-    # Test sequence for new check-in/check-out system
+    # Test sequence for new check-in/check-out system + NEW FEATURES
     tests = [
         ("Login", tester.test_login),
         ("Get Current User", tester.test_auth_me),
         ("Get Instructors", tester.test_get_instructors),
         ("Get Instructor Detail", tester.test_get_instructor_detail),
         ("Get QR Code", tester.test_get_qr_code),
+        ("Bulk QR Codes (NEW)", tester.test_bulk_qr_codes),  # NEW FEATURE
         ("Get Lessons", tester.test_get_lessons),
         ("Get Lesson Tabs", tester.test_get_lesson_tabs),
+        ("Weekly Schedule (NEW)", tester.test_weekly_schedule),  # NEW FEATURE
+        ("Weekly Schedule with Week Param (NEW)", tester.test_weekly_schedule_with_week_param),  # NEW FEATURE
         ("Get Attendance Stats", tester.test_attendance_stats),
         ("Smart Scan (Check-in)", tester.test_smart_scan_checkin),
         ("Regular Check-in", tester.test_checkin_regular),

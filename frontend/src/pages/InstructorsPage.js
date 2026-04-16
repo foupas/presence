@@ -43,7 +43,17 @@ export default function InstructorsPage() {
         <h1 className="text-3xl font-bold tracking-tight font-['Work_Sans'] text-[#09090B]">
           Instructors
         </h1>
-        <span className="text-sm text-zinc-500 tabular-nums">{filtered.length} total</span>
+        <div className="flex items-center gap-3">
+          <Link
+            to="/instructors/qrcodes"
+            data-testid="bulk-qr-link"
+            className="flex items-center gap-2 px-4 py-2 bg-[#09090B] text-white text-sm font-medium rounded-sm hover:bg-zinc-800 transition-colors"
+          >
+            <QrCode size={16} weight="bold" />
+            Print All QR
+          </Link>
+          <span className="text-sm text-zinc-500 tabular-nums">{filtered.length} total</span>
+        </div>
       </div>
 
       {/* Search */}

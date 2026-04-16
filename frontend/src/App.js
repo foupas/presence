@@ -10,6 +10,8 @@ import ScannerPage from "./pages/ScannerPage";
 import AttendancePage from "./pages/AttendancePage";
 import ImportPage from "./pages/ImportPage";
 import LiveDashboardPage from "./pages/LiveDashboardPage";
+import BulkQRPage from "./pages/BulkQRPage";
+import SchedulePage from "./pages/SchedulePage";
 import Layout from "./components/Layout";
 
 function ProtectedRoute({ children }) {
@@ -51,8 +53,10 @@ function AppRoutes() {
       >
         <Route index element={<DashboardPage />} />
         <Route path="instructors" element={<InstructorsPage />} />
+        <Route path="instructors/qrcodes" element={<BulkQRPage />} />
         <Route path="instructors/:id" element={<InstructorDetailPage />} />
         <Route path="attendance" element={<AttendancePage />} />
+        <Route path="schedule" element={<SchedulePage />} />
         <Route path="import" element={<ImportPage />} />
       </Route>
     </Routes>

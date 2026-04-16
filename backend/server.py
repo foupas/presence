@@ -561,6 +561,111 @@ async def get_live_sessions():
 async def get_instructors():
     return await db.instructors.find({}, {"_id": 0}).to_list(500)
 
+@api_router.get("/instructors/qrcodes/bulk")
+async def get_bulk_qr_codes():
+    """Generate QR codes for all active instructors"""
+    instructors = await db.instructors.find({"active": True}, {"_id": 0}).sort("display_name", 1).to_list(500)
+    results = []
+    for inst in instructors:
+        qr = qrcode.QRCode(version=1, box_size=8, border=3)
+        qr.add_data(inst["instructor_id"])
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="black", back_color="white")
+        buf = io.BytesIO()
+        img.save(buf, format='PNG')
+        buf.seek(0)
+        results.append({
+            "instructor_id": inst["instructor_id"],
+            "display_name": inst["display_name"],
+            "qr_code": f"data:image/png;base64,{base64.b64encode(buf.read()).decode('utf-8')}"
+        })
+    return results
+
+
+@api_router.get("/schedule/weekly")
+async def get_weekly_schedule(week: Optional[str] = None):
+    """Get weekly schedule - lessons grouped by tab with hours and instructor info"""
+    # Determine current week
+    weeks = await db.weeks.find({}, {"_id": 0}).to_list(20)
+    now = datetime.now(timezone.utc)
+    today_str = now.strftime("%Y-%m-%d")
+    
+    current_week = None
+    if week:
+        current_week = next((w for w in weeks if w["week_label"] == week), None)
+    
+    if not current_week:
+        # Find current week based on today's date
+        for w in weeks:
+            dates = w.get("dates", {})
+            date_values = [d[:10] for d in dates.values() if d]
+            if date_values:
+                week_start = min(date_values)
+                week_end = max(date_values)
+                if week_start <= today_str <= week_end:
+                    current_week = w
+                    break
+    
+    if not current_week and weeks:
+        # Default to closest future week or last week
+        for w in weeks:
+            dates = w.get("dates", {})
+            date_values = [d[:10] for d in dates.values() if d]
+            if date_values and max(date_values) >= today_str:
+                current_week = w
+                break
+        if not current_week:
+            current_week = weeks[-1]
+    
+    # Get all lessons with their excel mapping data (weekly hours)
+    tabs = await db.lessons.distinct("tab_name")
+    schedule = {}
+    
+    for tab in sorted(tabs):
+        lessons = await db.lessons.find({"tab_name": tab, "active": True}, {"_id": 0}).to_list(100)
+        enriched = []
+        for lesson in lessons:
+            mapping = await db.excel_mapping.find_one({"lesson_uid": lesson["lesson_uid"]}, {"_id": 0})
+            weekly_hours = 0
+            if mapping:
+                weekly_hours = mapping.get("col_weekly_hours", 0)
+                # Read actual weekly hours from the stored value
+                # We need to get it from the excel file
+            
+            # Check if there's an active session today for this lesson
+            active = await db.sessions.find_one({
+                "lesson_uid": lesson["lesson_uid"],
+                "date": today_str,
+                "status": "active"
+            }, {"_id": 0})
+            
+            completed_today = await db.sessions.find_one({
+                "lesson_uid": lesson["lesson_uid"],
+                "date": today_str,
+                "status": "completed"
+            }, {"_id": 0})
+            
+            enriched.append({
+                "lesson_uid": lesson["lesson_uid"],
+                "lesson_name": lesson["lesson_name"],
+                "instructor_name": lesson.get("scheduled_display_name", ""),
+                "instructor_id": lesson.get("scheduled_instructor_id", ""),
+                "active_session": active is not None,
+                "completed_today": completed_today is not None,
+                "status": "active" if active else ("completed" if completed_today else "pending")
+            })
+        
+        if enriched:
+            schedule[tab] = enriched
+    
+    return {
+        "current_week": current_week,
+        "all_weeks": weeks,
+        "schedule": schedule,
+        "today": today_str
+    }
+
+
 @api_router.get("/instructors/{instructor_id}")
 async def get_instructor(instructor_id: str):
     instructor = await db.instructors.find_one({"instructor_id": instructor_id}, {"_id": 0})
