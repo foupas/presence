@@ -28,8 +28,9 @@ export default function LiveDashboardPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#09090B] flex items-center justify-center">
+      <div className="min-h-screen bg-[#09090B] flex flex-col items-center justify-center gap-4">
         <div className="w-10 h-10 border-2 border-[#002FA7] border-t-transparent rounded-full animate-spin" />
+        <p className="text-zinc-500 text-sm">Loading live data...</p>
       </div>
     );
   }

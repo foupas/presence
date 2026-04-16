@@ -29,22 +29,25 @@
 7. Admin authentication
 
 ## What's Been Implemented (2026-04-16)
-- Full backend with 14 API endpoints
+- Full backend with 19+ API endpoints
 - Admin auth with JWT tokens
 - Auto-import of Excel on startup (88 instructors, 143 lessons)
 - QR code generation per instructor
-- QR scanner page with camera + manual input
-- Attendance recording (regular + substitution)
-- Dashboard with stats and recent activity
-- Instructors list with search
-- Instructor detail with QR code, lessons, attendance history
-- Attendance records page with filters (date, specialization, type, search)
+- **CHECK-IN / CHECK-OUT SYSTEM**: Smart scan detects if instructor is checking in or out
+- Live tracking of currently checked-in instructors
+- Auto-calculation of hours on checkout
+- **Auto-update of Excel file** on checkout (ΣΥΝΟΛΟ, ΥΠΟΛΟΙΠΟ, ΩΡΕΣ ΑΝΑΠΛ columns + SESSIONS sheet)
+- Substitution support (substitute checks in for another instructor's lesson)
+- Live Dashboard page (/live) - full-screen real-time view
+- QR Scanner page (/scan) - public access
+- Dashboard with live stats and active sessions
+- Attendance records page with filters (date, specialization, type, status)
 - Import/Export page
 - Swiss & High-Contrast design theme
 
 ## Testing Results
-- Backend: 100% pass rate
-- Frontend: 95% pass rate (minor loading state timeout)
+- Backend: 100% (19/19 API tests)
+- Frontend: 85% (core functionality working)
 
 ## Prioritized Backlog
 ### P0 (Critical) - Done
