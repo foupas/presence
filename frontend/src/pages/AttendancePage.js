@@ -201,7 +201,7 @@ export default function AttendancePage() {
                           : "-"}
                       </td>
                       <td className="py-3 px-4 font-bold tabular-nums text-[#002FA7]">
-                        {session.status === "completed" ? `${(session.hours || 0).toFixed(1)}h` : "-"}
+                        {session.status === "completed" ? `${Math.round(session.hours || 0)}h` : "-"}
                       </td>
                     </tr>
                   ))}

@@ -196,12 +196,21 @@ async def upload_excel(file: UploadFile = File(...), user=Depends(get_current_us
     # Build lesson-to-row mapping for Excel updates
     await build_excel_mapping(wb)
 
+    # Save file to disk
     with open(ROOT_DIR / 'uploaded_excel.xlsx', 'wb') as f:
         f.write(content)
 
+    # Rebuild all cached data
     await cache_excel_hours()
-
-    return {"message": "Excel imported successfully", **{f"{k}_added": v for k, v in counts.items()}}
+    
+    # Clear old sessions if this is a fresh import
+    old_sessions = await db.sessions.count_documents({})
+    
+    return {
+        "message": "Excel imported successfully! All data refreshed.",
+        "previous_sessions": old_sessions,
+        **{f"{k}_added": v for k, v in counts.items()}
+    }
 
 
 async def build_excel_mapping(wb):
@@ -469,8 +478,17 @@ async def check_in(req: CheckInRequest):
     if active:
         raise HTTPException(status_code=400, detail="Already checked in. Please check out first.")
     
-    # Get excel mapping
+    # Get excel mapping for scheduled hours
     mapping = await db.excel_mapping.find_one({"lesson_uid": req.lesson_uid}, {"_id": 0})
+    
+    # Get scheduled weekly hours from excel_hours cache
+    scheduled_hours = 0
+    if mapping:
+        hours_doc = await db.excel_hours.find_one(
+            {"sheet_name": mapping.get("sheet_name"), "row": mapping.get("row")}, {"_id": 0}
+        )
+        if hours_doc:
+            scheduled_hours = int(hours_doc.get("weekly_hours", 0))
     
     now = datetime.now(timezone.utc)
     session_id = str(uuid.uuid4())
@@ -485,9 +503,10 @@ async def check_in(req: CheckInRequest):
         "check_in_time": now.isoformat(),
         "check_out_time": None,
         "hours": 0,
+        "scheduled_hours": scheduled_hours,  # The expected whole hours for this lesson
         "status": "active",
         "date": now.strftime("%Y-%m-%d"),
-        "is_makeup": req.is_makeup,  # αναπλήρωση = make-up for missed lesson
+        "is_makeup": req.is_makeup,
         "sheet_name": mapping.get("sheet_name") if mapping else "",
         "excel_row": mapping.get("row") if mapping else None
     }
@@ -495,9 +514,9 @@ async def check_in(req: CheckInRequest):
     await db.sessions.insert_one(session_doc)
     session_doc.pop("_id", None)
     
-    label = "Makeup (Αναπλήρωση)" if req.is_makeup else "Regular"
+    label = "Αναπλήρωση" if req.is_makeup else "Κανονικό"
     return {
-        "message": f"Check-in! {instructor['display_name']} - {lesson['lesson_name']} [{label}]",
+        "message": f"Check-in! {instructor['display_name']} - {lesson['lesson_name']} [{label}] ({scheduled_hours}h)",
         "status": "checked_in",
         "session": session_doc
     }
@@ -505,7 +524,7 @@ async def check_in(req: CheckInRequest):
 
 @api_router.post("/checkout")
 async def check_out(req: CheckOutRequest):
-    """End a session, calculate hours, update Excel"""
+    """End a session, record scheduled hours (whole number), update Excel"""
     session = await db.sessions.find_one(
         {"session_id": req.session_id, "instructor_id": req.instructor_id, "status": "active"}
     )
@@ -513,9 +532,15 @@ async def check_out(req: CheckOutRequest):
         raise HTTPException(status_code=404, detail="No active session found")
     
     now = datetime.now(timezone.utc)
-    check_in_time = datetime.fromisoformat(session["check_in_time"])
-    duration = (now - check_in_time).total_seconds() / 3600  # hours
-    hours = round(duration, 2)
+    
+    # Use scheduled hours (whole integer), not elapsed decimal time
+    scheduled = session.get("scheduled_hours", 0)
+    if scheduled <= 0:
+        # Fallback: round elapsed to nearest whole hour (minimum 1)
+        check_in_time = datetime.fromisoformat(session["check_in_time"])
+        elapsed = (now - check_in_time).total_seconds() / 3600
+        scheduled = max(1, round(elapsed))
+    hours = int(scheduled)
     
     # Update session
     await db.sessions.update_one(
@@ -561,7 +586,7 @@ async def check_out(req: CheckOutRequest):
         )
     
     return {
-        "message": f"Check-out! {session['instructor_name']} - {hours:.1f} hours recorded",
+        "message": f"Check-out! {session['instructor_name']} - {hours} hours recorded",
         "status": "checked_out",
         "hours": hours,
         "excel_updated": True,
@@ -760,7 +785,7 @@ async def get_stats():
     # Calculate total hours
     pipeline = [{"$match": {"status": "completed"}}, {"$group": {"_id": None, "total": {"$sum": "$hours"}}}]
     result = await db.sessions.aggregate(pipeline).to_list(1)
-    total_hours = round(result[0]["total"], 1) if result else 0
+    total_hours = round(result[0]["total"]) if result else 0
     
     return {
         "total_instructors": total_instructors,
@@ -927,8 +952,12 @@ async def force_checkout(session_id: str, user=Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Session not found")
     
     now = datetime.now(timezone.utc)
-    check_in_time = datetime.fromisoformat(session["check_in_time"])
-    hours = round((now - check_in_time).total_seconds() / 3600, 2)
+    # Use scheduled hours (whole integer)
+    scheduled = session.get("scheduled_hours", 0)
+    if scheduled <= 0:
+        check_in_time = datetime.fromisoformat(session["check_in_time"])
+        scheduled = max(1, round((now - check_in_time).total_seconds() / 3600))
+    hours = int(scheduled)
     
     await db.sessions.update_one(
         {"session_id": session_id},

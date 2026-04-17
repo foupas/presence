@@ -202,7 +202,7 @@ export default function InstructorDetailPage() {
                         {s.check_out_time ? new Date(s.check_out_time).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'}) : "-"}
                       </td>
                       <td className="py-3 px-4 font-bold tabular-nums text-[#002FA7]">
-                        {s.status === "completed" ? `${(s.hours || 0).toFixed(1)}h` : "-"}
+                        {s.status === "completed" ? `${Math.round(s.hours || 0)}h` : "-"}
                       </td>
                     </tr>
                   ))}

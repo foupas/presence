@@ -219,7 +219,7 @@ export default function DashboardPage() {
                     <div className="flex items-center justify-between">
                       <p className="text-sm font-medium text-[#09090B]">{s.instructor_name}</p>
                       <span className="text-xs font-bold tabular-nums text-[#002FA7]">
-                        {s.hours?.toFixed(1)}h
+                        {Math.round(s.hours || 0)}h
                       </span>
                     </div>
                     <p className="text-xs text-zinc-500 truncate">{s.lesson_name}</p>

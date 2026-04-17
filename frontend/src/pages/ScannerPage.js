@@ -323,14 +323,20 @@ export default function ScannerPage() {
                   <span className="text-sm text-zinc-600">{activeSession.tab_name}</span>
                 </div>
                 <div className="flex justify-between">
+                  <span className="text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Scheduled Hours</span>
+                  <span className="text-sm font-bold text-[#002FA7] tabular-nums">
+                    {activeSession.scheduled_hours || "?"} {(activeSession.scheduled_hours || 0) === 1 ? "hour" : "hours"}
+                  </span>
+                </div>
+                <div className="flex justify-between">
                   <span className="text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Check-in Time</span>
                   <span className="text-sm font-medium tabular-nums text-[#09090B]">
                     {new Date(activeSession.check_in_time).toLocaleTimeString()}
                   </span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Duration</span>
-                  <span className="text-sm font-bold text-[#002FA7] tabular-nums">
+                  <span className="text-xs tracking-[0.15em] uppercase font-bold text-zinc-500">Elapsed</span>
+                  <span className="text-sm text-zinc-500 tabular-nums">
                     <ElapsedTime checkInTime={activeSession.check_in_time} />
                   </span>
                 </div>
@@ -371,7 +377,7 @@ export default function ScannerPage() {
                   <div className="inline-flex items-center gap-2 bg-zinc-100 px-4 py-2 rounded-sm">
                     <Clock size={18} weight="bold" className="text-[#002FA7]" />
                     <span className="text-lg font-bold tabular-nums text-[#09090B]">
-                      {resultData.hours?.toFixed(1)} hours
+                      {resultData.hours} {resultData.hours === 1 ? "hour" : "hours"}
                     </span>
                   </div>
                   {resultData.excel_updated && (
